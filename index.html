@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>像素火焰蔓延模拟器</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="layout">
+    <canvas id="view" width="800" height="800"></canvas>
+
+    <aside class="panel">
+      <h1>像素火焰蔓延模拟器</h1>
+      <p class="hint">点击画布放置火源</p>
+
+      <canvas id="windDial" width="180" height="180"></canvas>
+      <span id="windLabel"></span>
+
+      <div class="inputs">
+        <label>风速 <input type="number" id="windSpeedInput" min="0" max="10" step="1"></label>
+        <label>风向° <input type="number" id="windDirInput" min="0" max="359" step="1"></label>
+      </div>
+
+      <label class="row">
+        配色
+        <select id="fireStyle"></select>
+      </label>
+
+      <button id="resetBtn">重置场景</button>
+
+      <div class="stats">
+        <span id="fps">FPS --</span>
+      </div>
+
+      <p class="legend">
+        <i id="legendFuel"></i>燃料
+        <i id="legendFire"></i>燃烧
+        <i style="background:#4a4a4a"></i>灰烬
+      </p>
+    </aside>
+  </main>
+
+  <script src="src/params.js"></script>
+  <script src="src/fire-styles.js"></script>
+  <script src="src/simulation.js"></script>
+  <script src="src/renderer.js"></script>
+  <script src="src/wind-dial.js"></script>
+  <script src="src/main.js"></script>
+</body>
+</html>

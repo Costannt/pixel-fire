@@ -5,14 +5,17 @@ let dial = null;
 let running = false;
 let fpsFrames = 0, fpsTime = 0;
 
-// 供渲染层读取的运行时风参数
-let mainRuntime = { windSpeed: 5, windDirDeg: 0 };
+// 运行时参数
+let mainRuntime = {
+  windSpeed: 5, windDirDeg: 0,
+  fireWindScale: 1  // 火风强度倍率
+};
 
 // 工具状态
 const tool = {
-  mode: "ignite",   // ignite / brush / erase / extinguish
-  brushType: 0,     // 笔刷燃料编号
-  size: 3           // 笔刷半径（格）
+  mode: "ignite",
+  brushType: 0,
+  size: 3
 };
 
 async function init() {
@@ -59,12 +62,25 @@ async function init() {
   speedInput.value = mainRuntime.windSpeed;
   dirInput.value = mainRuntime.windDirDeg;
 
-  // ---- 显示开关 ----
+  // ---- 火风强度 ----
+  const fireWindScale = document.getElementById("fireWindScale");
+  fireWindScale.addEventListener("input", () => {
+    mainRuntime.fireWindScale = Number(fireWindScale.value);
+    document.getElementById("fireWindLabel").textContent = mainRuntime.fireWindScale;
+  });
+
+  // ---- 开关 ----
   document.getElementById("showWind").addEventListener("change", e => {
     renderer.showWind = e.target.checked;
   });
   document.getElementById("showTemp").addEventListener("change", e => {
     renderer.showTemp = e.target.checked;
+  });
+  document.getElementById("showDial").addEventListener("change", e => {
+    document.getElementById("windControls").style.display = e.target.checked ? "" : "none";
+  });
+  document.getElementById("showRandomGust").addEventListener("change", e => {
+    sim.enableRandomGust = e.target.checked;
   });
 
   // ---- 工具栏 ----
@@ -121,7 +137,7 @@ async function init() {
     renderer.render(sim);
   });
 
-  // ---- 画布交互：点火或按住拖动绘制 ----
+  // ---- 画布交互 ----
   let painting = false;
   const applyTool = (e) => {
     const rect = canvas.getBoundingClientRect();
@@ -135,6 +151,11 @@ async function init() {
       sim.erase(x, y, tool.size);
     } else if (tool.mode === "extinguish") {
       sim.extinguish(x, y, tool.size);
+    } else if (tool.mode === "ash") {
+      sim.paintAsh(x, y, tool.size);
+    } else if (tool.mode === "sprinkle") {
+      // 拖动播种：每次播种量与笔刷面积相关
+      sim.sprinkleAsh(x, y, tool.size, Math.max(2, tool.size * 2));
     }
   };
 

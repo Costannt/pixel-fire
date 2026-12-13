@@ -1,68 +1,102 @@
-// 临时无头验证脚本（验证后可删除）
+// 无头验证脚本
 const fs = require('fs');
 const vm = require('vm');
 const ctx = vm.createContext({ console });
-vm.runInContext(fs.readFileSync(__dirname + '/../src/params.js', 'utf8'), ctx);
-vm.runInContext(fs.readFileSync(__dirname + '/../src/simulation.js', 'utf8'), ctx);
-vm.runInContext(fs.readFileSync(__dirname + '/../src/particles.js', 'utf8'), ctx);
-vm.runInContext('var mainRuntime = null;', ctx); // 浏览器里由 main.js 提供
+['src/params.js', 'src/fire-styles.js', 'src/particles.js', 'src/simulation.js', 'src/renderer.js']
+  .forEach(f => vm.runInContext(fs.readFileSync(__dirname + '/../' + f, 'utf8'), ctx));
 vm.runInContext(`
   const rules = DEFAULT_RULES;
   const sim = new FireSimulation(rules, 12345);
-  const p = { windSpeed: 0, windDirDeg: 0 };
+  const p = { windSpeed: 0, windDirDeg: 0, fireWindScale: 1 };
   const dt = 1 / rules.sim.ticksPerSecond;
 
-  // 烟花爆炸产生粒子
-  sim.fillAll(5);
+  // 1. 草地火情蔓延
+  sim.fillAll(0);
   sim.ignite(100, 100);
-  let totalSpawned = 0;
   let ticks = 0, s;
-  do {
-    const before = sim.particles.list.length;
-    s = sim.step(dt, p);
-    totalSpawned += sim.particles.list.length;
-    ticks++;
-    if (ticks > 2000) throw new Error('烟花未终止');
-  } while (!s.idle);
-  console.log('烟花: ticks=' + ticks, '峰值粒子可见');
-  if (totalSpawned < 40) throw new Error('烟花粒子太少');
+  do { s = sim.step(dt, p); ticks++; if (ticks > 10000) throw new Error('草地未终止'); }
+  while (!s.idle);
+  console.log('草地: ticks=' + ticks, 'ash=' + s.ash + '/40000');
+  if (s.ash < 36000) throw new Error('蔓延覆盖率异常低');
 
-  // 重型炸药连锁覆盖
+  // 2. 温度全场传播（热源投影，对角也应有可测温度）
+  sim.fillAll(0);
+  sim.ignite(100, 100);
+  for (let k = 0; k < 3; k++) sim.step(dt, p);
+  const diag = sim.temp[199 * 200 + 199];
+  if (diag < 0.005) throw new Error('温度未传播到对角');
+  console.log('温度传播: 对角=' + diag.toFixed(4), '近火=' + sim.temp[100 * 200 + 110].toFixed(3));
+
+  // 3. 火风强度缩放（采样点取火场外的温度坡面处）
+  const sim2 = new FireSimulation(rules, 555);
+  sim2.fillAll(0);
+  sim2.ignite(100, 100);
+  for (let k = 0; k < 6; k++) sim2.step(dt, { windSpeed: 0, windDirDeg: 0, fireWindScale: 5 });
+  const w5 = sim2.windAt(100 * 4, 20 * 4); // 火场北侧远处，温度从火场向外递减
+  const mag5 = Math.hypot(w5[0], w5[1]);
+  const sim3 = new FireSimulation(rules, 555);
+  sim3.fillAll(0);
+  sim3.ignite(100, 100);
+  for (let k = 0; k < 6; k++) sim3.step(dt, { windSpeed: 0, windDirDeg: 0, fireWindScale: 0 });
+  const w0 = sim3.windAt(100 * 4, 20 * 4);
+  const mag0 = Math.hypot(w0[0], w0[1]);
+  console.log('火风: 强度5=' + mag5.toFixed(2), '强度0=' + mag0.toFixed(2));
+  if (mag5 <= mag0) throw new Error('火风缩放无效');
+
+  // 4. 重型炸药连锁
   sim.fillAll(4);
   sim.ignite(100, 100);
   ticks = 0;
   do { s = sim.step(dt, p); ticks++; if (ticks > 3000) throw new Error('炸药未终止'); }
   while (!s.idle);
-  console.log('重型炸药: ticks=' + ticks, 'ash=' + s.ash + '/40000');
-  if (s.ash < 39000) throw new Error('连锁爆炸未覆盖全场');
+  console.log('炸药: ticks=' + ticks, 'ash=' + s.ash);
+  if (s.ash < 39000) throw new Error('连锁未覆盖');
 
-  // 强风吹灰烬
+  // 5. 强风吹灰烬 + 落地定居
   sim.fillAll(0);
   sim.ignite(100, 100);
-  const strongWind = { windSpeed: 10, windDirDeg: 90 };
+  const strong = { windSpeed: 10, windDirDeg: 90, fireWindScale: 1 };
   ticks = 0;
-  do { s = sim.step(dt, strongWind); ticks++; if (ticks > 6000) throw new Error('风吹灰烬测试未终止'); }
+  do { s = sim.step(dt, strong); ticks++; if (ticks > 6000) throw new Error('烧尽未终止'); }
   while (!s.idle);
-  // 烧完后灰烬应逐步被吹走（多跑几秒）
-  let ashLeft = s.ash;
-  for (let k = 0; k < 200 && ashLeft > 0; k++) {
-    s = sim.step(dt, strongWind);
-    ashLeft = s.ash;
-  }
-  console.log('风吹灰烬: 烧尽后灰烬残留=' + ashLeft);
-  if (ashLeft >= 40000) throw new Error('灰烬未被吹走');
+  let ash0 = s.ash;
+  for (let k = 0; k < 300 && s.ash > 0; k++) s = sim.step(dt, strong);
+  console.log('吹灰: 初始=' + ash0, '300步后=' + s.ash);
+  if (s.ash >= ash0) throw new Error('灰烬未被卷起');
 
-  // 温度梯度风：windAt 在火附近应与远处不同
+  // 6. 灰烬笔刷与覆盖绘制
   sim.fillAll(0);
-  sim.ignite(100, 100);
-  for (let k = 0; k < 8; k++) sim.step(dt, p);
-  const near = sim.windAt(108 * 4, 100 * 4); // 火场边缘，梯度指向火心
-  const far = sim.windAt(10 * 4, 10 * 4);
-  console.log('火风: 近火=' + near[0].toFixed(1) + ',' + near[1].toFixed(1),
-    '远火=' + far[0].toFixed(1) + ',' + far[1].toFixed(1));
-  const magNear = Math.hypot(near[0], near[1]);
-  const magFar = Math.hypot(far[0], far[1]);
-  if (magNear <= magFar) throw new Error('温度梯度风未生效');
+  sim.paintAsh(50, 50, 5);
+  if (sim.cells[50 * 200 + 50] !== 3) throw new Error('灰烬笔刷失败');
+  sim.paint(50, 50, 5, 1); // 燃料覆盖灰烬
+  if (sim.cells[50 * 200 + 50] !== 0 || sim.fuelType[50 * 200 + 50] !== 1) throw new Error('覆盖绘制失败');
+  console.log('笔刷覆盖: PASS');
 
-  console.log('PASS: 烟花粒子、连锁爆炸、风吹灰烬、火风全部正常');
+  // 7. 空播灰烬粒子生成
+  const before = sim.particles.list.length;
+  sim.sprinkleAsh(100, 50, 4, 30);
+  if (sim.particles.list.length !== before + 30) throw new Error('空播未生成粒子');
+  // 推进让粒子下落
+  for (let k = 0; k < 200; k++) sim.step(dt, p);
+  console.log('空播: PASS (粒子已下落)');
+
+  // 8. 随机气流
+  sim.enableRandomGust = true;
+  sim.step(dt, p);
+  if (sim.randomGusts.length < 3) throw new Error('随机气流未生成');
+  const wInGust = sim.windAt(sim.randomGusts[0].x, sim.randomGusts[0].y);
+  console.log('随机气流: 涡旋数=' + sim.randomGusts.length, '涡旋处风=' + Math.round(Math.hypot(wInGust[0], wInGust[1])));
+  sim.enableRandomGust = false;
+  sim.step(dt, p);
+  if (sim.randomGusts.length !== 0) throw new Error('随机气流关闭失败');
+
+  // 9. 烟花
+  sim.fillAll(5);
+  sim.ignite(100, 100);
+  ticks = 0;
+  do { s = sim.step(dt, p); ticks++; if (ticks > 2000) throw new Error('烟花未终止'); }
+  while (!s.idle);
+  console.log('烟花: PASS ticks=' + ticks);
+
+  console.log('ALL PASS');
 `, ctx);

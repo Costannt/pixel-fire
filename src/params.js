@@ -7,7 +7,12 @@ const DEFAULT_RULES = {
     spreadChance: 0.75,
     minIgnitionDelay: 1,
     headwindCutoff: 1.85,
-    particleCap: 4000
+    particleCap: 4000,
+    randomGust: {
+      minRadius: 15, maxRadius: 45,  // 涡旋半径（格）
+      maxSpin: 60,                   // 最大切向风速
+      minLife: 4, maxLife: 10        // 涡旋寿命（秒）
+    }
   },
   wind: {
     maxSpeed: 10,

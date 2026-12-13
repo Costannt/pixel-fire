@@ -6,7 +6,12 @@
     "spreadChance": 0.75,
     "minIgnitionDelay": 1,
     "headwindCutoff": 1.85,
-    "particleCap": 4000
+    "particleCap": 4000,
+    "randomGust": {
+      "minRadius": 15, "maxRadius": 45,
+      "maxSpin": 60,
+      "minLife": 4, "maxLife": 10
+    }
   },
   "wind": {
     "maxSpeed": 10,

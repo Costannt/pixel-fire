@@ -12,24 +12,33 @@
     <aside class="panel">
       <h1>像素火焰蔓延模拟器</h1>
 
-      <canvas id="windDial" width="180" height="180"></canvas>
-      <span id="windLabel"></span>
+      <div id="windControls">
+        <canvas id="windDial" width="180" height="180"></canvas>
+        <span id="windLabel"></span>
 
-      <div class="inputs">
-        <label>风速 <input type="number" id="windSpeedInput" min="0" max="10" step="1"></label>
-        <label>风向° <input type="number" id="windDirInput" min="0" max="359" step="1"></label>
+        <div class="inputs">
+          <label>风速 <input type="number" id="windSpeedInput" min="0" max="10" step="1"></label>
+          <label>风向° <input type="number" id="windDirInput" min="0" max="359" step="1"></label>
+        </div>
       </div>
 
       <div class="toggles">
+        <label><input type="checkbox" id="showDial" checked> 仪表盘</label>
         <label><input type="checkbox" id="showWind"> 风场显示</label>
         <label><input type="checkbox" id="showTemp"> 温度场显示</label>
+        <label><input type="checkbox" id="showRandomGust"> 随机气流</label>
       </div>
+
+      <label class="row">火风强度 <input type="range" id="fireWindScale" min="0" max="5" step="0.5" value="1">
+        <span id="fireWindLabel">1</span></label>
 
       <div class="tools">
         <button data-tool="ignite">点火</button>
         <button data-tool="brush">笔刷</button>
         <button data-tool="erase">橡皮擦</button>
         <button data-tool="extinguish">灭火器</button>
+        <button data-tool="ash">灰烬笔刷</button>
+        <button data-tool="sprinkle">空中播撒</button>
       </div>
 
       <label class="row">笔刷材料 <select id="brushType"></select></label>

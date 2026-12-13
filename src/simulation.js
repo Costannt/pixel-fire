@@ -27,8 +27,10 @@ class FireSimulation {
     this.typeDefs = this.typeKeys.map(k => rules.fuelTypes[k]);
     this.defaultType = 0;
     this.particles = new ParticleSystem(rules.sim.particleCap);
-    // 气流场：爆炸冲击产生的临时风扰动，[dx, dy, 剩余秒]
-    this.gusts = [];
+    this.gusts = [];       // 爆炸气流
+    this.time = 0;         // 模拟累计时间，随机气流相位用
+    this.enableRandomGust = false;
+    this.randomGusts = []; // 随机气流池
     this.reset(seed);
   }
 
@@ -37,6 +39,8 @@ class FireSimulation {
     this.rng = mulberry32(seed);
     this.particles.list.length = 0;
     this.gusts.length = 0;
+    this.randomGusts.length = 0;
+    this.time = 0;
     this.fillAll(this.defaultType);
   }
 
@@ -75,14 +79,46 @@ class FireSimulation {
     }
   }
 
+  // 笔刷：覆盖绘制，可以画在任何格子上（含灰烬）
   paint(cx, cy, radius, typeIndex) {
     const def = this.typeDefs[typeIndex];
     this.forEachInDisk(cx, cy, radius, i => {
-      if (this.cells[i] !== CELL_FUEL && this.cells[i] !== CELL_EMPTY) return;
       this.cells[i] = CELL_FUEL;
       this.fuelType[i] = typeIndex;
       this.fuel[i] = this.fuelMax[i] = def.fuelValue;
+      this.heat[i] = 0;
     });
+  }
+
+  // 灰烬笔刷：地面直接放灰烬
+  paintAsh(cx, cy, radius) {
+    this.forEachInDisk(cx, cy, radius, i => {
+      this.cells[i] = CELL_ASH;
+      this.heat[i] = 0;
+      this.temp[i] = 0;
+    });
+  }
+
+  // 空中播撒灰烬：生成飘落粒子，落点由风和重力决定
+  sprinkleAsh(cx, cy, radius, count) {
+    const cs = this.rules.cell.size;
+    for (let k = 0; k < count; k++) {
+      const a = this.rng() * Math.PI * 2;
+      const d = Math.sqrt(this.rng()) * radius * cs;
+      const px = cx * cs + cs / 2 + Math.cos(a) * d;
+      const py = cy * cs + cs / 2 + Math.sin(a) * d;
+      this.particles.spawn({
+        x: px, y: py,
+        vx: (this.rng() - 0.5) * 15,
+        vy: 5 + this.rng() * 10,
+        grav: 70, drag: 0.6, windK: 2.0,
+        life: 30, maxLife: 30,
+        kind: "falling_ash",
+        color: "rgb(120,115,110)",
+        size: 3,
+        settle: true
+      });
+    }
   }
 
   erase(cx, cy, radius) {
@@ -114,8 +150,7 @@ class FireSimulation {
     return true;
   }
 
-  // 合成风场：基础风 + 温度梯度风 + 爆炸气流
-  // 返回 [dx, dy]，格/秒。梯度场用快照缓存，热路径只查表
+  // 合成风场：基础风 + 温度梯度风 + 爆炸气流 + 随机气流
   windAt(px, py) {
     const rules = this.rules;
     const p = this.lastParams;
@@ -123,12 +158,11 @@ class FireSimulation {
 
     if (p) {
       const rad = (p.windDirDeg * Math.PI) / 180;
-      const s = p.windSpeed;
-      wx = Math.sin(rad) * s;
-      wy = -Math.cos(rad) * s;
+      wx = Math.sin(rad) * p.windSpeed;
+      wy = -Math.cos(rad) * p.windSpeed;
     }
 
-    // 温度梯度风：查预计算的梯度快照
+    // 温度梯度风
     if (this.gradX) {
       const cs = rules.cell.size;
       const gx = (px / cs) | 0, gy = (py / cs) | 0;
@@ -139,7 +173,7 @@ class FireSimulation {
       }
     }
 
-    // 爆炸气流：径向冲击
+    // 爆炸气流
     for (const g of this.gusts) {
       const dx = px - g.x, dy = py - g.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -148,55 +182,153 @@ class FireSimulation {
       wy += (dy / d) * g.power * fall;
     }
 
+    // 随机气流：几个缓慢移动的涡旋，随时间演化
+    for (const g of this.randomGusts) {
+      const dx = px - g.x, dy = py - g.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      if (d > g.radius) continue;
+      // 切向分量为主，形成涡旋感
+      const fall = (1 - d / g.radius) * g.strength;
+      wx += (-dy / d) * g.spin * fall;
+      wy += (dx / d) * g.spin * fall;
+      // 叠加涡旋自身的漂移风
+      wx += g.vx * fall * 0.5;
+      wy += g.vy * fall * 0.5;
+    }
+
     return [wx, wy];
   }
 
-  // 每步开始前粗算一次全场温度梯度（降采样，步长 4）
-  _buildGradient() {
+  // 全场温度扩散与梯度：基于上一步温度，整张画布都是传播范围
+  _buildGradient(dt) {
     const w = this.width, h = this.height;
-    if (!this.gradX || this.gradX.length !== w * h) {
-      this.gradX = new Float32Array(w * h);
-      this.gradY = new Float32Array(w * h);
-    }
-    this.gradX.fill(0);
-    this.gradY.fill(0);
     const temp = this.temp;
-    const k = this.rules.wind.fireWind * 2;
-    if (k <= 0) return;
+    const n = w * h;
+    if (!this.temp2 || this.temp2.length !== n) {
+      this.temp2 = new Float32Array(n);
+      this.gradX = new Float32Array(n);
+      this.gradY = new Float32Array(n);
+    }
+    const t2 = this.temp2;
+    t2.set(temp);
 
-    for (let y = 0; y < h; y += 4) {
-      for (let x = 0; x < w; x += 4) {
-        const t = temp[y * w + x];
-        if (t <= 0.1) continue;
-        // 对周围 12 格半径扩散贡献
-        const R = 12;
-        for (let dy = -R; dy <= R; dy += 4) {
-          const yy = y + dy;
-          if (yy < 0 || yy >= h) continue;
-          for (let dx = -R; dx <= R; dx += 4) {
-            const xx = x + dx;
-            if (xx < 0 || xx >= w) continue;
-            const d = Math.sqrt(dx * dx + dy * dy) || 1;
-            const gi = yy * w + xx;
-            this.gradX[gi] += (dx / d) * t * k / (d * 0.4 + 1);
-            this.gradY[gi] += (dy / d) * t * k / (d * 0.4 + 1);
+    // 全场温度投影：先聚合粗网格热源，再向全图投影
+    // 聚合：每个 16x16 块取最大温度作为热源强度
+    temp.fill(0);
+    const step = 16;
+    const decay = 0.045;
+    const gw = Math.ceil(w / step), gh = Math.ceil(h / step);
+    if (!this.blockTemp || this.blockTemp.length !== gw * gh) {
+      this.blockTemp = new Float32Array(gw * gh);
+    }
+    const bt = this.blockTemp;
+    for (let by = 0; by < gh; by++) {
+      for (let bx = 0; bx < gw; bx++) {
+        let m = 0;
+        const y1 = Math.min(h, (by + 1) * step), x1 = Math.min(w, (bx + 1) * step);
+        for (let y = by * step; y < y1; y++) {
+          const row = y * w + bx * step;
+          for (let x = bx * step; x < x1; x++) {
+            const t = t2[row + x];
+            if (t > m) m = t;
+          }
+        }
+        bt[by * gw + bx] = m;
+      }
+    }
+    // 投影：热源块向所有目标块按距离衰减
+    for (let by = 0; by < gh; by++) {
+      for (let bx = 0; bx < gw; bx++) {
+        const t = bt[by * gw + bx];
+        if (t < 0.15) continue;
+        for (let gy = 0; gy < gh; gy++) {
+          const dy = (gy - by) * step;
+          for (let gx = 0; gx < gw; gx++) {
+            const dx = (gx - bx) * step;
+            const d = Math.sqrt(dx * dx + dy * dy);
+            const v = t / (1 + d * decay);
+            const gi = gy * gw + gx;
+            if (v > bt[gi]) bt[gi] = v;
           }
         }
       }
     }
+    // 放大到全图
+    for (let y = 0; y < h; y++) {
+      const by = ((y / step) | 0) * gw;
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        temp[row + x] = bt[by + ((x / step) | 0)];
+      }
+    }
+
+    // 梯度（中心差分，步长 8），火风强度系数由用户滑块控制
+    const k = this.fireWindScale;
+    if (k <= 0) { this.gradX.fill(0); this.gradY.fill(0); return; }
+    const gs = 8; // 梯度采样步长，与温度场的低频特征匹配
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      const yUp = Math.max(0, y - gs) * w, yDn = Math.min(h - 1, y + gs) * w;
+      for (let x = 0; x < w; x++) {
+        const i = row + x;
+        const gx = temp[row + Math.min(w - 1, x + gs)] - temp[row + Math.max(0, x - gs)];
+        const gy = temp[yDn + x] - temp[yUp + x];
+        // 从低温指向高温，气流流向热源
+        this.gradX[i] = gx * k * 5;
+        this.gradY[i] = gy * k * 5;
+      }
+    }
+  }
+
+  // 更新随机气流池：涡旋有寿命，周期性重生
+  _updateRandomGusts(dt) {
+    if (!this.enableRandomGust) { this.randomGusts.length = 0; return; }
+    const cfg = this.rules.sim.randomGust;
+    // 池数量按画布面积算
+    const target = Math.max(3, Math.round((this.width * this.height) / 5000));
+    while (this.randomGusts.length < target) {
+      this.randomGusts.push(this._makeGust(cfg));
+    }
+    for (let k = 0; k < this.randomGusts.length; k++) {
+      const g = this.randomGusts[k];
+      g.life -= dt;
+      g.x += g.vx * dt;
+      g.y += g.vy * dt;
+      // 相位推进，让涡旋强度随时间起伏
+      g.phase += dt * 0.7;
+      if (g.life <= 0 || g.x < -g.radius || g.x > this.width * this.rules.cell.size + g.radius
+        || g.y < -g.radius || g.y > this.height * this.rules.cell.size + g.radius) {
+        this.randomGusts[k] = this._makeGust(cfg);
+      }
+    }
+  }
+
+  _makeGust(cfg) {
+    const cs = this.rules.cell.size;
+    return {
+      x: this.rng() * this.width * cs,
+      y: this.rng() * this.height * cs,
+      vx: (this.rng() - 0.5) * 25,
+      vy: (this.rng() - 0.5) * 25,
+      radius: (cfg.minRadius + this.rng() * (cfg.maxRadius - cfg.minRadius)) * cs,
+      strength: 0.75 + this.rng() * 0.5,
+      spin: (this.rng() < 0.5 ? -1 : 1) * (cfg.maxSpin * (0.5 + this.rng() * 0.5)),
+      phase: this.rng() * 6.28,
+      life: cfg.minLife + this.rng() * (cfg.maxLife - cfg.minLife)
+    };
   }
 
   step(dt, p) {
     const rules = this.rules;
     this.lastParams = p;
+    this.time += dt;
+    this.fireWindScale = p.fireWindScale ?? 1;
     const w = this.width, h = this.height;
     const cells = this.cells, fuel = this.fuel, heat = this.heat, temp = this.temp;
     const typeDefs = this.typeDefs;
 
-    // 温度梯度快照（基于上一步的温度）
-    this._buildGradient();
+    this._updateRandomGusts(dt);
 
-    // 基础风向量
     const rad = (p.windDirDeg * Math.PI) / 180;
     const windX = Math.sin(rad);
     const windY = -Math.cos(rad);
@@ -204,7 +336,6 @@ class FireSimulation {
 
     let burning = 0, preheat = 0, ashCount = 0;
 
-    // 气流寿命递减
     for (let k = this.gusts.length - 1; k >= 0; k--) {
       this.gusts[k].life -= dt;
       if (this.gusts[k].life <= 0) this.gusts.splice(k, 1);
@@ -239,7 +370,6 @@ class FireSimulation {
           }
           this._spread(x, y, i, windX, windY, windNorm, def);
 
-          // 燃烧冒烟粒子
           if (this.rng() < 0.06) {
             this.particles.spawn(this._makeSmoke(x, y, windX, windY, windNorm));
           }
@@ -257,46 +387,69 @@ class FireSimulation {
           ashCount++;
         }
 
-        if (s !== CELL_BURNING) temp[i] *= 0.9;
+        // 只有燃烧/预热格维持高温；其余格子的冷却交给全场投影
+        if (s !== CELL_BURNING && s !== CELL_PREHEAT) {
+          if (s === CELL_ASH) temp[i] *= Math.pow(0.5, dt / 2.5);
+        }
       }
     }
 
-    // 风吹灰烬：合成风速超过阈值时，灰烬按风向概率性消失并留下飘飞粒子
+    // 主扫描完成后投影温度场（含本步新热源），下一步的 windAt 查这份快照
+    this._buildGradient(dt);
+
     this._blowAsh(dt, w, h);
 
-    // 粒子推进
-    this.particles.update(dt, (px, py) => this.windAt(px, py));
+    // 粒子推进：下落灰烬逐粒查风场，落地时定居为灰烬格
+    const cs = rules.cell.size;
+    const bw = w * cs, bh = h * cs;
+    this.particles.update(dt,
+      (px, py, vx, vy) => {
+        // 高速运动或强风中逐粒查询，低速时共享一次查询降低开销
+        return this.windAt(px, py);
+      },
+      (p) => {
+        const gx = (p.x / cs) | 0, gy = (p.y / cs) | 0;
+        if (gx < 0 || gy < 0 || gx >= w || gy >= h) return true;
+        const gi = gy * w + gx;
+        if (cells[gi] === CELL_EMPTY || cells[gi] === CELL_ASH) {
+          cells[gi] = CELL_ASH;
+        }
+        return true; // 无论落到什么格子都移除粒子
+      },
+      { w: bw, h: bh }
+    );
 
     const idle = burning === 0 && preheat === 0 && this.gusts.length === 0
       && this.particles.list.length === 0;
     return { burning, preheat, ash: ashCount, idle };
   }
 
-  // 灰烬被合成风吹走：抽样步长随灰烬量自适应
+  // 灰烬被卷起：合成风速超阈值时灰烬格变粒子，落回地面重新定居
   _blowAsh(dt, w, h) {
     const threshold = this.rules.wind.ashBlow;
     if (threshold <= 0) return;
     const cells = this.cells;
-    const step = 5;
-    for (let y = 0; y < h; y += step) {
-      for (let x = 0; x < w; x += step) {
+    const cs = this.rules.cell.size;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
         const i = y * w + x;
-        if (cells[i] !== CELL_ASH || this.rng() > 0.15) continue;
-        const px = x * this.rules.cell.size, py = y * this.rules.cell.size;
+        if (cells[i] !== CELL_ASH || this.rng() > 0.03) continue;
+        const px = x * cs, py = y * cs;
         const wind = this.windAt(px, py);
         const speed = Math.sqrt(wind[0] * wind[0] + wind[1] * wind[1]);
         if (speed < threshold) continue;
         cells[i] = CELL_EMPTY;
         this.temp[i] = 0;
         this.particles.spawn({
-          x: px, y: py,
-          vx: wind[0] * 1.5 + (this.rng() - 0.5) * 20,
-          vy: wind[1] * 1.5 + (this.rng() - 0.5) * 20,
-          grav: -6, drag: 0.8, windK: 2.2,
-          life: 1.5 + this.rng(), maxLife: 2.5,
-          kind: "ash",
+          x: px + cs / 2, y: py + cs / 2,
+          vx: wind[0] * 1.6 + (this.rng() - 0.5) * 25,
+          vy: wind[1] * 1.6 - 25 - this.rng() * 20, // 先被卷起
+          grav: 45, drag: 0.5, windK: 2.4,
+          life: 8, maxLife: 8,
+          kind: "falling_ash",
           color: "rgb(120,115,110)",
-          size: 3
+          size: 3,
+          settle: true
         });
       }
     }
@@ -312,7 +465,7 @@ class FireSimulation {
       grav: -10, drag: 0.5, windK: 1.8,
       life: 1.2 + this.rng() * 1.5, maxLife: 2.7,
       kind: "smoke",
-      color: null, // 渲染时按寿命算透明度
+      color: null,
       size: 4
     };
   }
@@ -324,7 +477,6 @@ class FireSimulation {
     const cs = this.rules.cell.size;
     const ex = (cx + 0.5) * cs, ey = (cy + 0.5) * cs;
 
-    // 气流冲击：向气流场注册一个径向脉冲（池有上限，连锁时合并覆盖）
     if (def.gust > 0) {
       if (this.gusts.length >= 12) this.gusts.shift();
       this.gusts.push({
@@ -333,7 +485,6 @@ class FireSimulation {
       });
     }
 
-    // 火花粒子：池满时只保留一小部分，控制连锁爆炸时的分配压力
     const sparkCount = def.sparks || 0;
     const full = this.particles.list.length >= this.particles.cap;
     const scale = full ? 0.08 : 1;
@@ -346,15 +497,14 @@ class FireSimulation {
         vx: Math.cos(a) * v,
         vy: Math.sin(a) * v,
         grav: 60, drag: 1.2, windK: 1.2,
-        life: 0.4 + this.rng() * 0.8, maxLife: 1.2,
+        life: 0.4 + this.randomOffset(), maxLife: 1.2,
         kind: "spark",
         color: def.patterns ? FIREWORK_COLORS[(this.rng() * FIREWORK_COLORS.length) | 0]
-                            : "rgb(255," + (150 + (this.rng() * 100) | 0) + ",60)",
+                            : "rgb(255," + (150 + ((this.rng() * 100) | 0)) + ",60)",
         size: 3
       });
     }
 
-    // 烟花：按图案再补一层粒子（池满时跳过，火花已足够）
     if (def.patterns && !full) {
       const pattern = def.patterns[(this.rng() * def.patterns.length) | 0];
       this._spawnPattern(ex, ey, pattern);
@@ -386,7 +536,11 @@ class FireSimulation {
     });
   }
 
-  // 烟花图案：环形 / 放射 / 垂柳
+  randomOffset() {
+    return this.rng() * 0.8;
+  }
+
+  // 烟花图案
   _spawnPattern(ex, ey, pattern) {
     const colors = FIREWORK_COLORS;
     const base = colors[(this.rng() * colors.length) | 0];
@@ -396,16 +550,13 @@ class FireSimulation {
       let a, v, life = 1.2 + this.rng() * 0.7, grav = 40;
 
       if (pattern === "ring") {
-        // 环形：等速等角，形成扩散圆环
         a = (k / N) * Math.PI * 2;
         v = 130;
       } else if (pattern === "burst") {
-        // 放射：随机角度随机速度
         a = this.rng() * Math.PI * 2;
         v = 50 + this.rng() * 150;
         grav = 70;
       } else {
-        // 垂柳：向上抛洒后下坠拖尾
         a = (k / N) * Math.PI * 2;
         v = 90 + this.rng() * 30;
         grav = 110;
@@ -426,7 +577,6 @@ class FireSimulation {
     }
   }
 
-  // 向 8 邻域尝试点燃
   _spread(x, y, i, windX, windY, windNorm, def) {
     const rules = this.rules;
     const cells = this.cells, heat = this.heat;

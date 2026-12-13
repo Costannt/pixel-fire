@@ -76,17 +76,17 @@ class FireRenderer {
     this.renderParticles(sim);
   }
 
-  // 粒子渲染：烟雾半透明灰、火花与烟花按自身颜色淡出
+  // 粒子渲染
   renderParticles(sim) {
     const ctx = this.ctx;
     for (const p of sim.particles.list) {
       const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
       if (p.kind === "smoke") {
         ctx.fillStyle = "rgba(150,150,150," + (alpha * 0.35).toFixed(3) + ")";
-      } else if (p.kind === "ash") {
-        ctx.fillStyle = "rgba(120,115,110," + (alpha * 0.9).toFixed(3) + ")";
+      } else if (p.kind === "falling_ash") {
+        // 下落灰烬不随寿命淡出，保持实体感
+        ctx.fillStyle = "rgba(120,115,110,0.9)";
       } else {
-        // spark / firework：把 rgb(...) 拆开套透明度
         ctx.fillStyle = rgba(p.color, alpha);
       }
       ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);

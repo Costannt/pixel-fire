@@ -106,32 +106,33 @@ class FireRenderer {
     }
   }
 
-  // 风场覆盖：半透明箭头网格，长度和透明度随风速
+  // 风场覆盖：逐点查询合成风场（基础风+火风+气流+随机气流），按局地矢量画箭头
   renderWind(sim) {
     const ctx = this.ctx;
     const rules = sim.rules;
-    const p = sim.lastParams || { windSpeed: 0, windDirDeg: 0 };
-
-    const rad = (p.windDirDeg * Math.PI) / 180;
-    const speed = Math.min(1, p.windSpeed / rules.wind.maxSpeed);
-    const arrowLen = 10 + speed * 26;
-    const dx = Math.sin(rad) * arrowLen;
-    const dy = -Math.cos(rad) * arrowLen;
-
-    // 每隔 40px 画一支箭头
+    const cs = rules.cell.size;
     const gap = 40;
-    ctx.strokeStyle = "rgba(140,190,255," + (0.25 + speed * 0.45).toFixed(2) + ")";
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.lineWidth = 2;
 
     for (let ay = gap / 2; ay < this.canvas.height; ay += gap) {
       for (let ax = gap / 2; ax < this.canvas.width; ax += gap) {
+        const w = sim.windAt(ax, ay);
+        const mag = Math.hypot(w[0], w[1]);
+        if (mag < 0.3) continue;
+        const scale = 4; // 格/秒 -> 像素
+        const len = Math.min(gap * 0.9, 4 + mag * scale);
+        const dx = (w[0] / mag) * len;
+        const dy = (w[1] / mag) * len;
         const ex = ax + dx, ey = ay + dy;
+
+        const alpha = Math.min(0.75, 0.2 + mag / rules.wind.maxSpeed * 0.5);
+        ctx.strokeStyle = "rgba(140,190,255," + alpha.toFixed(2) + ")";
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.lineWidth = 2;
+
         ctx.beginPath();
         ctx.moveTo(ax, ay);
         ctx.lineTo(ex, ey);
         ctx.stroke();
-        // 箭头头部
         const ang = Math.atan2(dy, dx);
         ctx.beginPath();
         ctx.moveTo(ex, ey);

@@ -61,6 +61,7 @@ class FireSimulation {
   clearAll() {
     this.cells.fill(CELL_EMPTY);
     this.temp.fill(0);
+    this.particles.list.length = 0; // 空中的灰烬粒子一并清除
   }
 
   typeIndexAt(x, y) {
@@ -79,8 +80,10 @@ class FireSimulation {
     }
   }
 
-  // 笔刷：覆盖绘制，可以画在任何格子上（含灰烬）
-  paint(cx, cy, radius, typeIndex) {
+  // 笔刷统一入口：typeIndex 为燃料编号；ash 为灰烬；ashAir 为空中播撒
+  brush(cx, cy, radius, typeIndex) {
+    if (typeIndex === "ash") { this.paintAsh(cx, cy, radius); return; }
+    if (typeIndex === "ashAir") { this.sprinkleAsh(cx, cy, radius, Math.max(2, radius * 2)); return; }
     const def = this.typeDefs[typeIndex];
     this.forEachInDisk(cx, cy, radius, i => {
       this.cells[i] = CELL_FUEL;
@@ -182,18 +185,24 @@ class FireSimulation {
       wy += (dy / d) * g.power * fall;
     }
 
-    // 随机气流：几个缓慢移动的涡旋，随时间演化
+    // 随机气流：缓慢移动的紊乱涡团，切向+微径向，强度随时间脉动
     for (const g of this.randomGusts) {
       const dx = px - g.x, dy = py - g.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
       if (d > g.radius) continue;
-      // 切向分量为主，形成涡旋感
-      const fall = (1 - d / g.radius) * g.strength;
-      wx += (-dy / d) * g.spin * fall;
-      wy += (dx / d) * g.spin * fall;
-      // 叠加涡旋自身的漂移风
-      wx += g.vx * fall * 0.5;
-      wy += g.vy * fall * 0.5;
+      const fall = (1 - d / g.radius);
+      // 时间脉动：涡旋强度缓慢起伏，避免恒定旋转的机械感
+      const pulse = 0.6 + 0.4 * Math.sin(g.phase + d * 0.05);
+      const s = fall * g.strength * pulse;
+      // 切向为主
+      wx += (-dy / d) * g.spin * s;
+      wy += (dx / d) * g.spin * s;
+      // 微弱径向：偶有辐合/辐散，打破纯圆形
+      wx += (dx / d) * g.spin * 0.18 * s * Math.sin(g.phase * 1.7);
+      wy += (dy / d) * g.spin * 0.18 * s * Math.sin(g.phase * 1.7);
+      // 涡团整体漂移
+      wx += g.vx * fall * 0.6;
+      wy += g.vy * fall * 0.6;
     }
 
     return [wx, wy];
@@ -253,12 +262,24 @@ class FireSimulation {
         }
       }
     }
-    // 放大到全图
+    // 放大到全图：双线性插值，消除块状边界
+    const half = step / 2;
     for (let y = 0; y < h; y++) {
-      const by = ((y / step) | 0) * gw;
+      const fy = (y + half) / step - 0.5;
+      const by0 = Math.max(0, Math.min(gh - 1, Math.floor(fy)));
+      const by1 = Math.min(gh - 1, by0 + 1);
+      const wy = Math.max(0, Math.min(1, fy - by0));
       const row = y * w;
+      const r0 = by0 * gw, r1 = by1 * gw;
       for (let x = 0; x < w; x++) {
-        temp[row + x] = bt[by + ((x / step) | 0)];
+        const fx = (x + half) / step - 0.5;
+        const bx0 = Math.max(0, Math.min(gw - 1, Math.floor(fx)));
+        const bx1 = Math.min(gw - 1, bx0 + 1);
+        const wx = Math.max(0, Math.min(1, fx - bx0));
+        const v00 = bt[r0 + bx0], v10 = bt[r0 + bx1];
+        const v01 = bt[r1 + bx0], v11 = bt[r1 + bx1];
+        temp[row + x] = (v00 * (1 - wx) + v10 * wx) * (1 - wy)
+                      + (v01 * (1 - wx) + v11 * wx) * wy;
       }
     }
 
@@ -424,32 +445,39 @@ class FireSimulation {
     return { burning, preheat, ash: ashCount, idle };
   }
 
-  // 灰烬被卷起：合成风速超阈值时灰烬格变粒子，落回地面重新定居
+  // 灰烬被卷起：粗网格采样查风场，超阈值时在采样点周围卷走灰烬簇
+  // 注意：不要求采样点自身是灰烬，避免"采样点被清空后永远打不中"的稳态
   _blowAsh(dt, w, h) {
     const threshold = this.rules.wind.ashBlow;
     if (threshold <= 0) return;
     const cells = this.cells;
     const cs = this.rules.cell.size;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        if (cells[i] !== CELL_ASH || this.rng() > 0.03) continue;
+    const step = 6;
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        if (this.rng() > 0.08) continue;
         const px = x * cs, py = y * cs;
         const wind = this.windAt(px, py);
         const speed = Math.sqrt(wind[0] * wind[0] + wind[1] * wind[1]);
         if (speed < threshold) continue;
-        cells[i] = CELL_EMPTY;
-        this.temp[i] = 0;
-        this.particles.spawn({
-          x: px + cs / 2, y: py + cs / 2,
-          vx: wind[0] * 1.6 + (this.rng() - 0.5) * 25,
-          vy: wind[1] * 1.6 - 25 - this.rng() * 20, // 先被卷起
-          grav: 45, drag: 0.5, windK: 2.4,
-          life: 8, maxLife: 8,
-          kind: "falling_ash",
-          color: "rgb(120,115,110)",
-          size: 3,
-          settle: true
+        // 卷起该采样点附近一整簇灰烬（共享一次风场查询）
+        const R = 4;
+        this.forEachInDisk(x, y, R, j => {
+          if (cells[j] !== CELL_ASH) return;
+          cells[j] = CELL_EMPTY;
+          this.temp[j] = 0;
+          const jx = (j % w) * cs, jy = ((j / w) | 0) * cs;
+          this.particles.spawn({
+            x: jx + cs / 2, y: jy + cs / 2,
+            vx: wind[0] * 1.6 + (this.rng() - 0.5) * 25,
+            vy: wind[1] * 1.6 - 25 - this.rng() * 20,
+            grav: 45, drag: 0.5, windK: 2.4,
+            life: 8, maxLife: 8,
+            kind: "falling_ash",
+            color: "rgb(120,115,110)",
+            size: 3,
+            settle: true
+          });
         });
       }
     }
@@ -505,7 +533,8 @@ class FireSimulation {
       });
     }
 
-    if (def.patterns && !full) {
+    // 烟花：图案粒子走专用通道，每颗烟花都保证有完整图案
+    if (def.patterns) {
       const pattern = def.patterns[(this.rng() * def.patterns.length) | 0];
       this._spawnPattern(ex, ey, pattern);
     }
@@ -540,23 +569,27 @@ class FireSimulation {
     return this.rng() * 0.8;
   }
 
-  // 烟花图案
+  // 烟花图案：先生成完整粒子列表再交给专用通道抽样
   _spawnPattern(ex, ey, pattern) {
     const colors = FIREWORK_COLORS;
     const base = colors[(this.rng() * colors.length) | 0];
     const N = 46;
+    const out = [];
 
     for (let k = 0; k < N; k++) {
       let a, v, life = 1.2 + this.rng() * 0.7, grav = 40;
 
       if (pattern === "ring") {
+        // 环形：等速等角，扩散成圆环
         a = (k / N) * Math.PI * 2;
         v = 130;
       } else if (pattern === "burst") {
+        // 放射：随机角度随机速度
         a = this.rng() * Math.PI * 2;
         v = 50 + this.rng() * 150;
         grav = 70;
       } else {
+        // 垂柳：上抛后下坠拖尾
         a = (k / N) * Math.PI * 2;
         v = 90 + this.rng() * 30;
         grav = 110;
@@ -564,7 +597,7 @@ class FireSimulation {
       }
 
       const color = this.rng() < 0.7 ? base : colors[(this.rng() * colors.length) | 0];
-      this.particles.spawn({
+      out.push({
         x: ex, y: ey,
         vx: Math.cos(a) * v,
         vy: Math.sin(a) * v,
@@ -575,6 +608,7 @@ class FireSimulation {
         size: 3
       });
     }
+    this.particles.spawnFirework(out);
   }
 
   _spread(x, y, i, windX, windY, windNorm, def) {

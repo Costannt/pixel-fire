@@ -8,9 +8,23 @@ class ParticleSystem {
   spawn(p) {
     if (this.list.length >= this.cap) {
       this.list[(Math.random() * this.list.length) | 0] = p;
-      return;
+      return false;
     }
     this.list.push(p);
+    return true;
+  }
+
+  // 烟花专用：池满时按剩余空间比例抽样，绝不随机覆写已有粒子，
+  // 保证每颗烟花都能呈现完整图案（密集时只是每颗的粒子数变少）
+  spawnFirework(list) {
+    const room = Math.max(0, this.cap - this.list.length);
+    const take = Math.min(list.length, room);
+    if (take <= 0) return;
+    // 均匀抽样保留图案轮廓
+    const stride = list.length / take;
+    for (let k = 0; k < take; k++) {
+      this.list.push(list[(k * stride) | 0]);
+    }
   }
 
   // windFn(px, py, vx, vy) 返回 [wx, wy]
@@ -20,6 +34,7 @@ class ParticleSystem {
     for (let k = list.length - 1; k >= 0; k--) {
       const p = list[k];
       p.life -= dt;
+      p.age = (p.age || 0) + dt;
       if (p.life <= 0) { list.splice(k, 1); continue; }
 
       const w = windFn(p.x, p.y, p.vx, p.vy);
@@ -34,8 +49,8 @@ class ParticleSystem {
         continue;
       }
 
-      // 下落灰烬落地定居
-      if (p.settle && onLand && p.grav > 0 && p.vy > 0 && onLand(p)) {
+      // 下落灰烬落地定居：起跳后至少飘 0.8 秒再定居，保证有迁移距离
+      if (p.settle && onLand && p.grav > 0 && p.vy > 0 && p.age > 0.8 && onLand(p)) {
         list.splice(k, 1);
       }
     }

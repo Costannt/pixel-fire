@@ -14,7 +14,7 @@ let mainRuntime = {
 // 工具状态
 const tool = {
   mode: "ignite",
-  brushType: 0,
+  brushType: 0,   // 燃料编号或 "ash" / "ashAir"
   size: 3
 };
 
@@ -99,7 +99,19 @@ async function init() {
     opt.textContent = sim.typeDefs[idx].name;
     brushType.appendChild(opt);
   });
-  brushType.addEventListener("change", () => { tool.brushType = Number(brushType.value); });
+  // 灰烬作为可绘制材料加入选择框（含空播两种方式）
+  const ashOpt = document.createElement("option");
+  ashOpt.value = "ash";
+  ashOpt.textContent = "灰烬（地面）";
+  brushType.appendChild(ashOpt);
+  const ashAirOpt = document.createElement("option");
+  ashAirOpt.value = "ashAir";
+  ashAirOpt.textContent = "灰烬（空中播撒）";
+  brushType.appendChild(ashAirOpt);
+  brushType.addEventListener("change", () => {
+    tool.brushType = brushType.value === "ash" || brushType.value === "ashAir"
+      ? brushType.value : Number(brushType.value);
+  });
 
   const brushSize = document.getElementById("brushSize");
   brushSize.addEventListener("input", () => {
@@ -146,16 +158,11 @@ async function init() {
     if (tool.mode === "ignite") {
       if (sim.ignite(x, y)) running = true;
     } else if (tool.mode === "brush") {
-      sim.paint(x, y, tool.size, tool.brushType);
+      sim.brush(x, y, tool.size, tool.brushType);
     } else if (tool.mode === "erase") {
       sim.erase(x, y, tool.size);
     } else if (tool.mode === "extinguish") {
       sim.extinguish(x, y, tool.size);
-    } else if (tool.mode === "ash") {
-      sim.paintAsh(x, y, tool.size);
-    } else if (tool.mode === "sprinkle") {
-      // 拖动播种：每次播种量与笔刷面积相关
-      sim.sprinkleAsh(x, y, tool.size, Math.max(2, tool.size * 2));
     }
   };
 

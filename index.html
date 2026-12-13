@@ -11,7 +11,6 @@
 
     <aside class="panel">
       <h1>像素火焰蔓延模拟器</h1>
-      <p class="hint">点击画布放置火源</p>
 
       <canvas id="windDial" width="180" height="180"></canvas>
       <span id="windLabel"></span>
@@ -21,22 +20,31 @@
         <label>风向° <input type="number" id="windDirInput" min="0" max="359" step="1"></label>
       </div>
 
-      <label class="row">
-        配色
-        <select id="fireStyle"></select>
-      </label>
-
-      <button id="resetBtn">重置场景</button>
-
-      <div class="stats">
-        <span id="fps">FPS --</span>
+      <div class="toggles">
+        <label><input type="checkbox" id="showWind"> 风场显示</label>
+        <label><input type="checkbox" id="showTemp"> 温度场显示</label>
       </div>
 
-      <p class="legend">
-        <i id="legendFuel"></i>燃料
-        <i id="legendFire"></i>燃烧
-        <i style="background:#4a4a4a"></i>灰烬
-      </p>
+      <div class="tools">
+        <button data-tool="ignite">点火</button>
+        <button data-tool="brush">笔刷</button>
+        <button data-tool="erase">橡皮擦</button>
+        <button data-tool="extinguish">灭火器</button>
+      </div>
+
+      <label class="row">笔刷材料 <select id="brushType"></select></label>
+      <label class="row">笔刷大小 <input type="range" id="brushSize" min="1" max="15" value="3">
+        <span id="brushSizeLabel">3</span></label>
+
+      <div class="presets">
+        <button id="fillBtn">填满草地</button>
+        <button id="clearBtn">清空场地</button>
+        <button id="resetBtn">随机重置</button>
+      </div>
+
+      <label class="row">配色 <select id="fireStyle"></select></label>
+
+      <div class="stats"><span id="fps">FPS --</span></div>
     </aside>
   </main>
 

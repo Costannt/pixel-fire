@@ -1,9 +1,10 @@
 // 元胞自动机核心
-// 格子状态：0 未燃烧 1 预热中 2 燃烧中 3 灰烬
+// 格子状态：0 未燃烧 1 预热中 2 燃烧中 3 灰烬 4 空地
 const CELL_FUEL = 0;
 const CELL_PREHEAT = 1;
 const CELL_BURNING = 2;
 const CELL_ASH = 3;
+const CELL_EMPTY = 4;
 
 // mulberry32，同一种子产生相同随机序列
 function mulberry32(seed) {
@@ -18,28 +19,90 @@ function mulberry32(seed) {
 }
 
 class FireSimulation {
-  constructor(rules, seed, fuelKey) {
+  constructor(rules, seed) {
     this.rules = rules;
     this.width = rules.grid.width;
     this.height = rules.grid.height;
-    this.reset(seed, fuelKey);
+    // 燃料类型按定义顺序编号，0 号为默认填充类型
+    this.typeKeys = Object.keys(rules.fuelTypes);
+    this.typeDefs = this.typeKeys.map(k => rules.fuelTypes[k]);
+    this.defaultType = 0;
+    this.reset(seed);
   }
 
-  reset(seed, fuelKey) {
+  reset(seed) {
     this.seed = seed;
-    this.fuelKey = fuelKey in this.rules.fuelTypes ? fuelKey : "grass";
     this.rng = mulberry32(seed);
+    this.fillAll(this.defaultType);
+  }
 
+  fillAll(typeIndex) {
     const n = this.width * this.height;
-    this.cells = new Uint8Array(n);
-    this.heat = new Float32Array(n);
+    this.cells = new Uint8Array(n);      // 全部初始化为燃料
+    this.fuelType = new Uint8Array(n);   // 每格燃料类型
+    this.heat = new Float32Array(n);     // 预热剩余时间 / 爆炸物引信
     this.fuel = new Float32Array(n);
     this.fuelMax = new Float32Array(n);
-    const fv = this.rules.fuelTypes[this.fuelKey].fuelValue;
-    this.fuel.fill(fv);
-    this.fuelMax.fill(fv);
+    this.temp = new Float32Array(n);     // 温度场，仅供显示
 
-    this.everBurned = false;
+    const def = this.typeDefs[typeIndex];
+    this.fuel.fill(def.fuelValue);
+    this.fuelMax.fill(def.fuelValue);
+    this.fuelType.fill(typeIndex);
+  }
+
+  clearAll() {
+    this.cells.fill(CELL_EMPTY);
+    this.temp.fill(0);
+  }
+
+  typeIndexAt(x, y) {
+    return this.fuelType[y * this.width + x];
+  }
+
+  // 圆盘范围内的格子回调，工具系统的底层
+  forEachInDisk(cx, cy, radius, fn) {
+    const r = Math.floor(radius);
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r) continue;
+        const x = cx + dx, y = cy + dy;
+        if (x < 0 || y < 0 || x >= this.width || y >= this.height) continue;
+        fn(y * this.width + x);
+      }
+    }
+  }
+
+  // 笔刷：在燃料格和空地上绘制指定燃料
+  paint(cx, cy, radius, typeIndex) {
+    const def = this.typeDefs[typeIndex];
+    this.forEachInDisk(cx, cy, radius, i => {
+      if (this.cells[i] !== CELL_FUEL && this.cells[i] !== CELL_EMPTY) return;
+      this.cells[i] = CELL_FUEL;
+      this.fuelType[i] = typeIndex;
+      this.fuel[i] = this.fuelMax[i] = def.fuelValue;
+    });
+  }
+
+  // 橡皮擦：清成空地
+  erase(cx, cy, radius) {
+    this.forEachInDisk(cx, cy, radius, i => {
+      this.cells[i] = CELL_EMPTY;
+      this.heat[i] = 0;
+      this.temp[i] = 0;
+    });
+  }
+
+  // 灭火器：只熄灭燃烧和预热格，不动燃料与灰烬
+  extinguish(cx, cy, radius) {
+    this.forEachInDisk(cx, cy, radius, i => {
+      const s = this.cells[i];
+      if (s !== CELL_BURNING && s !== CELL_PREHEAT) return;
+      this.cells[i] = CELL_FUEL;
+      this.heat[i] = 0;
+      this.temp[i] *= 0.3;
+      this.fuel[i] = this.fuelMax[i];
+    });
   }
 
   ignite(x, y) {
@@ -47,8 +110,9 @@ class FireSimulation {
     const i = y * this.width + x;
     if (this.cells[i] !== CELL_FUEL) return false;
     this.cells[i] = CELL_BURNING;
-    this.fuel[i] = this.fuelMax[i];
-    this.everBurned = true;
+    const def = this.typeDefs[this.fuelType[i]];
+    // 爆炸物点燃后进入引信倒计时
+    this.heat[i] = def.explosive ? def.fuse : 0;
     return true;
   }
 
@@ -56,8 +120,8 @@ class FireSimulation {
   step(p) {
     const rules = this.rules;
     const w = this.width, h = this.height;
-    const cells = this.cells, fuel = this.fuel, heat = this.heat;
-    const fuelType = rules.fuelTypes[this.fuelKey];
+    const cells = this.cells, fuel = this.fuel, heat = this.heat, temp = this.temp;
+    const typeDefs = this.typeDefs;
 
     // 风向量，0° 为北（屏幕向上）
     const rad = (p.windDirDeg * Math.PI) / 180;
@@ -74,23 +138,49 @@ class FireSimulation {
 
         if (s === CELL_BURNING) {
           burning++;
-          fuel[i] -= fuelType.burnRate;
+          const def = typeDefs[this.fuelType[i]];
+
+          if (def.explosive) {
+            // 引信倒数，归零爆炸
+            heat[i] -= 1;
+            temp[i] = 1;
+            if (heat[i] <= 0) {
+              this._explode(x, y, def);
+              cells[i] = CELL_ASH;
+              ashCount++;
+            }
+            continue;
+          }
+
+          temp[i] = 1;
+          fuel[i] -= def.burnRate;
           if (fuel[i] <= 0) {
             cells[i] = CELL_ASH;
             ashCount++;
             continue;
           }
-          this._spread(x, y, i, windX, windY, windNorm, fuelType, p);
+          this._spread(x, y, i, windX, windY, windNorm, def);
         } else if (s === CELL_PREHEAT) {
           preheat++;
+          temp[i] = Math.max(temp[i], 0.5);
           heat[i] -= 1;
           if (heat[i] <= 0) {
-            cells[i] = CELL_BURNING;
-            fuel[i] = this.fuelMax[i];
+            const def = typeDefs[this.fuelType[i]];
+            if (def.explosive) {
+              // 预热引燃后同样走引信
+              cells[i] = CELL_BURNING;
+              heat[i] = def.fuse;
+            } else {
+              cells[i] = CELL_BURNING;
+              fuel[i] = this.fuelMax[i];
+            }
           }
         } else if (s === CELL_ASH) {
           ashCount++;
         }
+
+        // 温度衰减，形成余温拖尾
+        if (s !== CELL_BURNING) temp[i] *= 0.9;
       }
     }
 
@@ -98,8 +188,43 @@ class FireSimulation {
     return { burning, preheat, ash: ashCount, idle };
   }
 
+  // 爆炸：冲击波引燃半径内的燃料，爆炸物互相连锁
+  _explode(cx, cy, def) {
+    const R = def.blastRadius;
+    const cells = this.cells, heat = this.heat, temp = this.temp;
+    const typeDefs = this.typeDefs;
+
+    this.forEachInDisk(cx, cy, R, i => {
+      const s = cells[i];
+      if (s === CELL_BURNING || s === CELL_ASH || s === CELL_EMPTY) return;
+
+      // 按格子坐标算距离
+      const x = i % this.width, y = (i / this.width) | 0;
+      const dist = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
+      temp[i] = Math.max(temp[i], 1 - dist / R);
+
+      if (typeDefs[this.fuelType[i]].explosive) {
+        // 连锁爆炸：短暂引信
+        cells[i] = CELL_BURNING;
+        heat[i] = 1 + (this.rng() * 2) | 0;
+        return;
+      }
+      if (s === CELL_FUEL) {
+        if (dist <= R * 0.5) {
+          cells[i] = CELL_BURNING;
+          this.fuel[i] = this.fuelMax[i];
+        } else {
+          cells[i] = CELL_PREHEAT;
+          heat[i] = Math.max(1, Math.round(dist * 0.6));
+        }
+      } else if (s === CELL_PREHEAT) {
+        heat[i] = Math.min(heat[i], 1);
+      }
+    });
+  }
+
   // 向 8 邻域尝试点燃，引燃延迟 = 燃料延迟 × 风系数 × 坡度系数
-  _spread(x, y, i, windX, windY, windNorm, fuelType, p) {
+  _spread(x, y, i, windX, windY, windNorm, def) {
     const rules = this.rules;
     const cells = this.cells, heat = this.heat;
 
@@ -126,15 +251,11 @@ class FireSimulation {
 
         const delay = Math.max(
           rules.sim.minIgnitionDelay,
-          Math.round(fuelType.ignitionDelay * windFactor * slopeFactor)
+          Math.round(def.ignitionDelay * windFactor * slopeFactor)
         );
 
-        if (cells[ni] === CELL_FUEL) {
-          cells[ni] = CELL_PREHEAT;
-          heat[ni] = delay;
-        } else {
-          heat[ni] = Math.min(heat[ni], delay);
-        }
+        cells[ni] = CELL_PREHEAT;
+        heat[ni] = delay;
       }
     }
   }

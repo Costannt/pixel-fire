@@ -1,11 +1,19 @@
-// 主循环与事件绑定
+// 主循环、事件绑定与工具系统
 let sim = null;
 let renderer = null;
 let dial = null;
 let running = false;
 let fpsFrames = 0, fpsTime = 0;
 
-const runtime = { windSpeed: 5, windDirDeg: 0 };
+// 供渲染层读取的运行时风参数
+let mainRuntime = { windSpeed: 5, windDirDeg: 0 };
+
+// 工具状态
+const tool = {
+  mode: "ignite",   // ignite / brush / erase / extinguish
+  brushType: 0,     // 笔刷燃料编号
+  size: 3           // 笔刷半径（格）
+};
 
 async function init() {
   const rules = await loadRules();
@@ -15,43 +23,92 @@ async function init() {
   canvas.width = rules.grid.width * cs;
   canvas.height = rules.grid.height * cs;
   renderer = new FireRenderer(canvas, cs);
-  renderer.buildPalettes(FIRE_STYLES.classic.fire, [64, 145, 60]);
+  renderer.buildFuelPalettes(FUEL_COLORS);
+  renderer.setFireStyle(FIRE_STYLES.classic.fire);
 
-  sim = new FireSimulation(rules, (Math.random() * 0xFFFFFFFF) >>> 0, "grass");
+  sim = new FireSimulation(rules, (Math.random() * 0xFFFFFFFF) >>> 0);
   renderer.render(sim);
 
-  // 圆形仪表盘：拖点控制风速风向
+  // ---- 风控制 ----
   const speedInput = document.getElementById("windSpeedInput");
   const dirInput = document.getElementById("windDirInput");
 
   dial = new WindDial(document.getElementById("windDial"), rules.wind.maxSpeed, (speed, deg) => {
-    runtime.windSpeed = speed;
-    runtime.windDirDeg = deg;
+    mainRuntime.windSpeed = speed;
+    mainRuntime.windDirDeg = deg;
     speedInput.value = Math.round(speed);
     dirInput.value = Math.round(deg);
     syncLabels();
   });
 
-  // 文本输入框同步回仪表盘
   speedInput.addEventListener("change", () => {
     const v = Math.min(rules.wind.maxSpeed, Math.max(0, Number(speedInput.value) || 0));
     speedInput.value = v;
-    runtime.windSpeed = v;
-    dial.set(v, runtime.windDirDeg);
+    mainRuntime.windSpeed = v;
+    dial.set(v, mainRuntime.windDirDeg);
     syncLabels();
   });
   dirInput.addEventListener("change", () => {
     let d = Number(dirInput.value) || 0;
     d = ((Math.round(d) % 360) + 360) % 360;
     dirInput.value = d;
-    runtime.windDirDeg = d;
-    dial.set(runtime.windSpeed, d);
+    mainRuntime.windDirDeg = d;
+    dial.set(mainRuntime.windSpeed, d);
     syncLabels();
   });
-  speedInput.value = runtime.windSpeed;
-  dirInput.value = runtime.windDirDeg;
+  speedInput.value = mainRuntime.windSpeed;
+  dirInput.value = mainRuntime.windDirDeg;
 
-  // 配色切换
+  // ---- 显示开关 ----
+  document.getElementById("showWind").addEventListener("change", e => {
+    renderer.showWind = e.target.checked;
+  });
+  document.getElementById("showTemp").addEventListener("change", e => {
+    renderer.showTemp = e.target.checked;
+  });
+
+  // ---- 工具栏 ----
+  document.querySelectorAll("[data-tool]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      tool.mode = btn.dataset.tool;
+      document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("active", b === btn));
+    });
+  });
+  document.querySelector('[data-tool="ignite"]').classList.add("active");
+
+  const brushType = document.getElementById("brushType");
+  sim.typeKeys.forEach((key, idx) => {
+    const opt = document.createElement("option");
+    opt.value = idx;
+    opt.textContent = sim.typeDefs[idx].name;
+    brushType.appendChild(opt);
+  });
+  brushType.addEventListener("change", () => { tool.brushType = Number(brushType.value); });
+
+  const brushSize = document.getElementById("brushSize");
+  brushSize.addEventListener("input", () => {
+    tool.size = Number(brushSize.value);
+    document.getElementById("brushSizeLabel").textContent = tool.size;
+  });
+
+  // ---- 预制状态 ----
+  document.getElementById("fillBtn").addEventListener("click", () => {
+    sim.fillAll(0);
+    running = false;
+    renderer.render(sim);
+  });
+  document.getElementById("clearBtn").addEventListener("click", () => {
+    sim.clearAll();
+    running = false;
+    renderer.render(sim);
+  });
+  document.getElementById("resetBtn").addEventListener("click", () => {
+    sim.reset((Math.random() * 0xFFFFFFFF) >>> 0);
+    running = false;
+    renderer.render(sim);
+  });
+
+  // ---- 配色 ----
   const styleSelect = document.getElementById("fireStyle");
   for (const key of Object.keys(FIRE_STYLES)) {
     const opt = document.createElement("option");
@@ -60,24 +117,38 @@ async function init() {
     styleSelect.appendChild(opt);
   }
   styleSelect.addEventListener("change", () => {
-    const style = FIRE_STYLES[styleSelect.value] || FIRE_STYLES.classic;
-    renderer.buildPalettes(style.fire, [64, 145, 60]);
+    renderer.setFireStyle((FIRE_STYLES[styleSelect.value] || FIRE_STYLES.classic).fire);
     renderer.render(sim);
   });
 
-  canvas.addEventListener("pointerdown", (e) => {
+  // ---- 画布交互：点火或按住拖动绘制 ----
+  let painting = false;
+  const applyTool = (e) => {
     const rect = canvas.getBoundingClientRect();
     const x = Math.floor((e.clientX - rect.left) / cs);
     const y = Math.floor((e.clientY - rect.top) / cs);
-    if (sim.ignite(x, y)) running = true;
-  });
+    if (tool.mode === "ignite") {
+      if (sim.ignite(x, y)) running = true;
+    } else if (tool.mode === "brush") {
+      sim.paint(x, y, tool.size, tool.brushType);
+    } else if (tool.mode === "erase") {
+      sim.erase(x, y, tool.size);
+    } else if (tool.mode === "extinguish") {
+      sim.extinguish(x, y, tool.size);
+    }
+  };
 
-  document.getElementById("resetBtn").addEventListener("click", () => {
-    sim.reset((Math.random() * 0xFFFFFFFF) >>> 0, "grass");
-    running = false;
-    renderer.render(sim);
+  canvas.addEventListener("pointerdown", (e) => {
+    painting = true;
+    canvas.setPointerCapture(e.pointerId);
+    applyTool(e);
   });
+  canvas.addEventListener("pointermove", (e) => {
+    if (painting && tool.mode !== "ignite") applyTool(e);
+  });
+  canvas.addEventListener("pointerup", () => { painting = false; });
 
+  // ---- 主循环 ----
   const stepMs = 1000 / rules.sim.ticksPerSecond;
   let acc = 0, last = performance.now();
 
@@ -89,7 +160,7 @@ async function init() {
       acc += dt;
       while (acc >= stepMs) {
         acc -= stepMs;
-        const stats = sim.step(runtime);
+        const stats = sim.step(mainRuntime);
         if (stats.idle) { running = false; break; }
       }
     }
@@ -109,7 +180,7 @@ async function init() {
 
 function syncLabels() {
   document.getElementById("windLabel").textContent =
-    "风速 " + Math.round(runtime.windSpeed) + " / 风向 " + Math.round(runtime.windDirDeg) + "°";
+    "风速 " + Math.round(mainRuntime.windSpeed) + " / 风向 " + Math.round(mainRuntime.windDirDeg) + "°";
 }
 
 init();

@@ -5,30 +5,38 @@ class FireRenderer {
     this.ctx = canvas.getContext("2d");
     this.cellSize = cellSize;
     this.ctx.imageSmoothingEnabled = false;
-    this.palettes = null;
+    this.fireRGB = [255, 223, 61];
+    this.showWind = false;    // 风场显示开关
+    this.showTemp = false;    // 温度场显示开关
   }
 
-  // fire 为三档燃烧色（燃料多到少），preheat 为预热色
-  buildPalettes(fireRGB, fuelRGB) {
-    const fuelShades = [];
-    for (let v = 0; v < 5; v++) {
-      const k = 0.82 + v * 0.09;
-      fuelShades.push(rgbStr(fuelRGB[0] * k, fuelRGB[1] * k, fuelRGB[2] * k));
-    }
-    const ashShades = [];
+  setFireStyle(rgb) {
+    this.fireRGB = rgb;
+  }
+
+  // 每种燃料一套基色，爆炸物为醒目红色
+  buildFuelPalettes(fuelRGBs) {
+    this.fuelShades = fuelRGBs.map(rgb => {
+      const shades = [];
+      for (let v = 0; v < 5; v++) {
+        const k = 0.82 + v * 0.09;
+        shades.push(rgbStr(rgb[0] * k, rgb[1] * k, rgb[2] * k));
+      }
+      return shades;
+    });
+    this.ashShades = [];
     for (let v = 0; v < 3; v++) {
       const g = 52 + v * 10;
-      ashShades.push(rgbStr(g, g, g));
+      this.ashShades.push(rgbStr(g, g, g));
     }
-    this.palettes = { fuelShades, ashShades, fireRGB };
   }
 
   render(sim) {
     const ctx = this.ctx, cs = this.cellSize;
     const w = sim.width, h = sim.height;
     const cells = sim.cells, fuel = sim.fuel, fuelMax = sim.fuelMax;
-    const pal = this.palettes;
-    const [r1, g1, b1] = pal.fireRGB;
+    const types = sim.fuelType;
+    const [r1, g1, b1] = this.fireRGB;
 
     for (let y = 0; y < h; y++) {
       const py = y * cs;
@@ -36,27 +44,83 @@ class FireRenderer {
         const i = y * w + x;
         let color;
         switch (cells[i]) {
+          case CELL_EMPTY:
+            color = "#14161a";
+            break;
           case CELL_FUEL:
-            color = pal.fuelShades[(x * 31 + y * 17) % 5];
+            color = this.fuelShades[types[i]][(x * 31 + y * 17) % 5];
             break;
           case CELL_PREHEAT:
             color = rgbStr(r1 * 0.3, g1 * 0.3, b1 * 0.3);
             break;
           case CELL_BURNING: {
             const t = fuel[i] / fuelMax[i];
-            // 剩余燃料多则亮色，少则暗色
             const k = t > 0.6 ? 1 : t > 0.3 ? 0.55 : 0.22;
             color = rgbStr(r1 * k, g1 * k, b1 * k);
             break;
           }
           case CELL_ASH:
-            color = pal.ashShades[(x * 13 + y * 7) % 3];
+            color = this.ashShades[(x * 13 + y * 7) % 3];
             break;
           default:
             color = "#000";
         }
         ctx.fillStyle = color;
         ctx.fillRect(x * cs, py, cs, cs);
+      }
+    }
+
+    if (this.showTemp) this.renderTemp(sim);
+    if (this.showWind) this.renderWind(sim);
+  }
+
+  // 温度覆盖：余温区域叠红光，越热越亮
+  renderTemp(sim) {
+    const ctx = this.ctx, cs = this.cellSize;
+    const temp = sim.temp;
+    for (let i = 0; i < temp.length; i++) {
+      const t = temp[i];
+      if (t < 0.05) continue;
+      ctx.fillStyle = "rgba(255,80,30," + (t * 0.55).toFixed(3) + ")";
+      const x = (i % sim.width) * cs, y = ((i / sim.width) | 0) * cs;
+      ctx.fillRect(x, y, cs, cs);
+    }
+  }
+
+  // 风场覆盖：半透明箭头网格，长度和透明度随风速
+  renderWind(sim) {
+    const ctx = this.ctx;
+    const rules = sim.rules;
+    const p = mainRuntime;
+    if (!p) return;
+
+    const rad = (p.windDirDeg * Math.PI) / 180;
+    const speed = Math.min(1, p.windSpeed / rules.wind.maxSpeed);
+    const arrowLen = 10 + speed * 26;
+    const dx = Math.sin(rad) * arrowLen;
+    const dy = -Math.cos(rad) * arrowLen;
+
+    // 每隔 40px 画一支箭头
+    const gap = 40;
+    ctx.strokeStyle = "rgba(140,190,255," + (0.25 + speed * 0.45).toFixed(2) + ")";
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = 2;
+
+    for (let ay = gap / 2; ay < this.canvas.height; ay += gap) {
+      for (let ax = gap / 2; ax < this.canvas.width; ax += gap) {
+        const ex = ax + dx, ey = ay + dy;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        // 箭头头部
+        const ang = Math.atan2(dy, dx);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - 6 * Math.cos(ang - 0.5), ey - 6 * Math.sin(ang - 0.5));
+        ctx.lineTo(ex - 6 * Math.cos(ang + 0.5), ey - 6 * Math.sin(ang + 0.5));
+        ctx.closePath();
+        ctx.fill();
       }
     }
   }

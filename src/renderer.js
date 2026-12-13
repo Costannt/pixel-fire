@@ -14,13 +14,14 @@ class FireRenderer {
     this.fireRGB = rgb;
   }
 
-  // 每种燃料一套基色，爆炸物为醒目红色
+  // 每种燃料一套基色，缺省回退灰色
   buildFuelPalettes(fuelRGBs) {
     this.fuelShades = fuelRGBs.map(rgb => {
+      const c = rgb || [90, 90, 90];
       const shades = [];
       for (let v = 0; v < 5; v++) {
         const k = 0.82 + v * 0.09;
-        shades.push(rgbStr(rgb[0] * k, rgb[1] * k, rgb[2] * k));
+        shades.push(rgbStr(c[0] * k, c[1] * k, c[2] * k));
       }
       return shades;
     });
@@ -48,7 +49,7 @@ class FireRenderer {
             color = "#14161a";
             break;
           case CELL_FUEL:
-            color = this.fuelShades[types[i]][(x * 31 + y * 17) % 5];
+            color = (this.fuelShades[types[i]] || this.fuelShades[0])[(x * 31 + y * 17) % 5];
             break;
           case CELL_PREHEAT:
             color = rgbStr(r1 * 0.3, g1 * 0.3, b1 * 0.3);

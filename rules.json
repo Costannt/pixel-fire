@@ -5,28 +5,26 @@
     "ticksPerSecond": 20,
     "spreadChance": 0.75,
     "minIgnitionDelay": 1,
-    "headwindCutoff": 1.85
+    "headwindCutoff": 1.85,
+    "particleCap": 4000
   },
-  "wind": { "maxSpeed": 10, "influence": 0.9 },
-  "slope": { "influence": 0.0, "note": "第二版启用：高度图影响传播延迟" },
+  "wind": {
+    "maxSpeed": 10,
+    "influence": 0.9,
+    "fireWind": 0.5,
+    "ashBlow": 8
+  },
+  "slope": { "influence": 0.0 },
   "fuelTypes": {
-    "grass": {
-      "name": "干燥草地",
-      "fuelValue": 40,
-      "burnRate": 4,
-      "ignitionDelay": 4
-    },
-    "shrub": {
-      "name": "灌木",
-      "fuelValue": 90,
-      "burnRate": 3,
-      "ignitionDelay": 7
-    },
-    "forest": {
-      "name": "湿润林地",
-      "fuelValue": 160,
-      "burnRate": 2,
-      "ignitionDelay": 12
-    }
+    "grass":     { "name": "干燥草地", "fuelValue": 40,  "burnRate": 4,  "ignitionDelay": 4 },
+    "shrub":     { "name": "灌木",     "fuelValue": 90,  "burnRate": 3,  "ignitionDelay": 7 },
+    "forest":    { "name": "湿润林地", "fuelValue": 160, "burnRate": 2,  "ignitionDelay": 12 },
+    "explosive": { "name": "小型炸药", "fuelValue": 15,  "burnRate": 99, "ignitionDelay": 2,
+                   "explosive": true, "fuse": 3, "blastRadius": 7, "gust": 90, "sparks": 70 },
+    "tnt":       { "name": "重型炸药", "fuelValue": 20,  "burnRate": 99, "ignitionDelay": 3,
+                   "explosive": true, "fuse": 4, "blastRadius": 13, "gust": 160, "sparks": 140 },
+    "fireworks": { "name": "烟花",     "fuelValue": 12,  "burnRate": 99, "ignitionDelay": 2,
+                   "explosive": true, "fuse": 5, "blastRadius": 3, "gust": 35,
+                   "patterns": ["ring", "burst", "willow"] }
   }
 }

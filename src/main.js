@@ -149,18 +149,18 @@ async function init() {
   canvas.addEventListener("pointerup", () => { painting = false; });
 
   // ---- 主循环 ----
-  const stepMs = 1000 / rules.sim.ticksPerSecond;
   let acc = 0, last = performance.now();
 
   function frame(now) {
-    const dt = Math.min(100, now - last);
+    const dt = Math.min(100, now - last) / 1000;
     last = now;
 
     if (running) {
       acc += dt;
-      while (acc >= stepMs) {
-        acc -= stepMs;
-        const stats = sim.step(mainRuntime);
+      const step = 1 / rules.sim.ticksPerSecond;
+      while (acc >= step) {
+        acc -= step;
+        const stats = sim.step(step, mainRuntime);
         if (stats.idle) { running = false; break; }
       }
     }

@@ -72,6 +72,24 @@ class FireRenderer {
 
     if (this.showTemp) this.renderTemp(sim);
     if (this.showWind) this.renderWind(sim);
+    this.renderParticles(sim);
+  }
+
+  // 粒子渲染：烟雾半透明灰、火花与烟花按自身颜色淡出
+  renderParticles(sim) {
+    const ctx = this.ctx;
+    for (const p of sim.particles.list) {
+      const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      if (p.kind === "smoke") {
+        ctx.fillStyle = "rgba(150,150,150," + (alpha * 0.35).toFixed(3) + ")";
+      } else if (p.kind === "ash") {
+        ctx.fillStyle = "rgba(120,115,110," + (alpha * 0.9).toFixed(3) + ")";
+      } else {
+        // spark / firework：把 rgb(...) 拆开套透明度
+        ctx.fillStyle = rgba(p.color, alpha);
+      }
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    }
   }
 
   // 温度覆盖：余温区域叠红光，越热越亮
@@ -91,8 +109,7 @@ class FireRenderer {
   renderWind(sim) {
     const ctx = this.ctx;
     const rules = sim.rules;
-    const p = mainRuntime;
-    if (!p) return;
+    const p = sim.lastParams || { windSpeed: 0, windDirDeg: 0 };
 
     const rad = (p.windDirDeg * Math.PI) / 180;
     const speed = Math.min(1, p.windSpeed / rules.wind.maxSpeed);
@@ -128,4 +145,9 @@ class FireRenderer {
 
 function rgbStr(r, g, b) {
   return "rgb(" + Math.round(r) + "," + Math.round(g) + "," + Math.round(b) + ")";
+}
+
+function rgba(colorStr, alpha) {
+  // "rgb(r,g,b)" -> "rgba(r,g,b,a)"
+  return colorStr.replace("rgb(", "rgba(").replace(")", "," + alpha.toFixed(3) + ")");
 }

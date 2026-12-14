@@ -16,7 +16,7 @@ vm.runInContext(`
   })}, 4);
   renderer.buildFuelPalettes(FUEL_COLORS);
   // 画布上放满全部 6 种燃料各一行，渲染不得抛错
-  for (let t = 0; t < sim.typeKeys.length; t++) sim.paint(10, 10 + t * 5, 2, t);
+  for (let t = 0; t < sim.typeKeys.length; t++) sim.brush(10, 10 + t * 5, 2, t);
   renderer.render(sim);
   const counts = {};
   for (let i = 0; i < sim.fuelType.length; i++) {

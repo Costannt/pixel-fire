@@ -35,6 +35,8 @@ async function init() {
   // ---- 风控制 ----
   const speedInput = document.getElementById("windSpeedInput");
   const dirInput = document.getElementById("windDirInput");
+  // 仪表盘满杆 = maxSpeed，输入框可超配至 maxSpeedOverride
+  const speedCap = rules.wind.maxSpeedOverride || rules.wind.maxSpeed;
 
   dial = new WindDial(document.getElementById("windDial"), rules.wind.maxSpeed, (speed, deg) => {
     mainRuntime.windSpeed = speed;
@@ -45,10 +47,11 @@ async function init() {
   });
 
   speedInput.addEventListener("change", () => {
-    const v = Math.min(rules.wind.maxSpeed, Math.max(0, Number(speedInput.value) || 0));
+    const v = Math.min(speedCap, Math.max(0, Number(speedInput.value) || 0));
     speedInput.value = v;
     mainRuntime.windSpeed = v;
-    dial.set(v, mainRuntime.windDirDeg);
+    // 超出仪表盘满杆时控制点钉在边缘
+    dial.set(Math.min(v, rules.wind.maxSpeed), mainRuntime.windDirDeg);
     syncLabels();
   });
   dirInput.addEventListener("change", () => {
@@ -67,6 +70,42 @@ async function init() {
   fireWindScale.addEventListener("input", () => {
     mainRuntime.fireWindScale = Number(fireWindScale.value);
     document.getElementById("fireWindLabel").textContent = mainRuntime.fireWindScale;
+  });
+
+  // ---- 随机气流强度 ----
+  const gustScale = document.getElementById("gustScale");
+  gustScale.addEventListener("input", () => {
+    mainRuntime.gustScale = Number(gustScale.value);
+    document.getElementById("gustScaleLabel").textContent = mainRuntime.gustScale;
+  });
+  mainRuntime.gustScale = 1;
+
+  // ---- 风向函数编辑器 ----
+  // 用户输入 f(t) 表达式（t 为秒），编译后风向 = f(模拟时间) mod 360
+  // 白名单函数：sin cos tan abs sqrt exp log pow floor ceil round min max
+  let windFuncFn = null;
+  const windFuncInput = document.getElementById("windFunc");
+  const windFuncHint = document.getElementById("windFuncHint");
+  document.getElementById("windFuncApply").addEventListener("click", () => {
+    const expr = windFuncInput.value.trim();
+    if (!expr) { windFuncFn = null; windFuncHint.textContent = "已清除，恢复手动风向"; return; }
+    // 只允许白名单标识符和数字/运算符，防注入
+    if (!/^[0-9+\-*/(),.\s tTFREE_FUNCS]*$/.test(expr.replace(/[a-z]+/g, m => {
+      return ["sin","cos","tan","abs","sqrt","exp","log","pow","floor","ceil","round","min","max","t"].includes(m) ? m : "@" + m;
+    })) || expr.includes("@")) {
+      windFuncHint.textContent = "含不支持的表达式";
+      return;
+    }
+    try {
+      // eslint-disable-next-line no-new-func
+      const fn = new Function("t", "with (Math) { return (" + expr + "); }");
+      const test = fn(0);
+      if (typeof test !== "number" || !isFinite(test)) throw new Error("bad");
+      windFuncFn = fn;
+      windFuncHint.textContent = "已应用: dir = " + expr;
+    } catch (e) {
+      windFuncHint.textContent = "表达式错误: " + e.message;
+    }
   });
 
   // ---- 开关 ----
@@ -183,6 +222,16 @@ async function init() {
   function frame(now) {
     const dt = Math.min(100, now - last) / 1000;
     last = now;
+
+    // 风向函数生效时按模拟时间驱动风向，并同步 UI
+    if (windFuncFn) {
+      const d = windFuncFn(sim.time);
+      if (typeof d === "number" && isFinite(d)) {
+        mainRuntime.windDirDeg = ((d % 360) + 360) % 360;
+        dirInput.value = Math.round(mainRuntime.windDirDeg);
+        dial.set(mainRuntime.windSpeed, mainRuntime.windDirDeg);
+      }
+    }
 
     acc += dt;
     const step = 1 / rules.sim.ticksPerSecond;

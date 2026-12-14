@@ -93,14 +93,40 @@ class FireRenderer {
     }
   }
 
-  // 温度覆盖：余温区域叠红光，越热越亮
+  // 温度覆盖：蓝(冷) -> 青 -> 黄 -> 红(热) 四段色带，对比艳丽
   renderTemp(sim) {
     const ctx = this.ctx, cs = this.cellSize;
     const temp = sim.temp;
+    // 预生成 32 级色带查表
+    if (!this._tempLut) {
+      this._tempLut = [];
+      for (let i = 0; i < 32; i++) {
+        const t = i / 31;
+        let r, g, b;
+        if (t < 1 / 3) {
+          // 深蓝 -> 青
+          const u = t * 3;
+          r = 20; g = 40 + u * 160; b = 140 + u * 60;
+        } else if (t < 2 / 3) {
+          // 青 -> 黄
+          const u = (t - 1 / 3) * 3;
+          r = 20 + u * 235; g = 200 - u * 30; b = 200 - u * 185;
+        } else {
+          // 黄 -> 红
+          const u = (t - 2 / 3) * 3;
+          r = 255; g = 170 - u * 130; b = 15;
+        }
+        this._tempLut.push({ r: r | 0, g: g | 0, b: b | 0 });
+      }
+    }
+    const lut = this._tempLut;
     for (let i = 0; i < temp.length; i++) {
       const t = temp[i];
-      if (t < 0.05) continue;
-      ctx.fillStyle = "rgba(255,80,30," + (t * 0.55).toFixed(3) + ")";
+      if (t < 0.03) continue;
+      const e = lut[Math.min(31, (Math.min(1, t) * 31) | 0)];
+      // 低温半透明蓝，高温不透明红
+      const a = 0.45 + Math.min(1, t) * 0.45;
+      ctx.fillStyle = "rgba(" + e.r + "," + e.g + "," + e.b + "," + a.toFixed(2) + ")";
       const x = (i % sim.width) * cs, y = ((i / sim.width) | 0) * cs;
       ctx.fillRect(x, y, cs, cs);
     }

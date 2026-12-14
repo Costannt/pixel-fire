@@ -14,10 +14,11 @@ const DEFAULT_RULES = {
     }
   },
   wind: {
-    maxSpeed: 10,
+    maxSpeed: 10,      // 仪表盘满杆风速；输入框可超配到 maxSpeedOverride
+    maxSpeedOverride: 60,
     influence: 0.9,
-    fireWind: 0.5,   // 温度梯度产生风的强度
-    ashBlow: 8       // 合成风速超过此值开始吹走灰烬
+    fireWind: 0.5,     // 温度梯度产生风的强度
+    ashBlow: 8         // 合成风速超过此值开始吹走灰烬
   },
   slope: { influence: 0.0 },
   fuelTypes: {

@@ -141,7 +141,8 @@ class FireSimulation {
         kind: "falling_ash",
         color: "rgb(120,115,110)",
         size: 3,
-        settle: true
+        settle: true,
+        glide: 1.2 // 空播灰烬下落 1.2 秒后定居
       });
     }
   }
@@ -198,11 +199,13 @@ class FireSimulation {
       }
     }
 
-    // 爆炸气流
+    // 爆炸气流：线性衰减 + 平方衰减混合，近处强远处仍可感知
     for (const g of this.gusts) {
       const dx = px - g.x, dy = py - g.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      const fall = Math.max(0, 1 - d / g.radius) * (g.life / g.dur);
+      if (d >= g.radius) continue;
+      const t = g.life / g.dur;
+      const fall = (0.7 * (1 - d / g.radius) + 0.3 * (1 - d / g.radius) ** 2) * t;
       wx += (dx / d) * g.power * fall;
       wy += (dy / d) * g.power * fall;
     }
@@ -227,6 +230,7 @@ class FireSimulation {
   // 温度场：物理扩散决定形状。粗网格求解器（16 倍降采样），
   // 每步多轮 Jacobi 迭代，信息逐秒传遍全图，形状完全由传播模型给出
   _buildGradient(dt) {
+    this.lastDt = dt;
     const w = this.width, h = this.height;
     const temp = this.temp;
     const n = w * h;
@@ -262,6 +266,21 @@ class FireSimulation {
       if (t > bt[gi]) bt[gi] = t;
     }
 
+    // 块级合成风（供对流平流用）：基础风 + 随机气流，按块中心采样
+    if (!this.blockWindX || this.blockWindX.length !== gw * gh) {
+      this.blockWindX = new Float32Array(gw * gh);
+      this.blockWindY = new Float32Array(gw * gh);
+    }
+    const bwx = this.blockWindX, bwy = this.blockWindY;
+    const cs = rules.cell.size;
+    for (let by = 0; by < gh; by++) {
+      for (let bx = 0; bx < gw; bx++) {
+        const wv = this.windAt((bx + 0.5) * step * cs, (by + 0.5) * step * cs);
+        bwx[by * gw + bx] = wv[0];
+        bwy[by * gw + bx] = wv[1];
+      }
+    }
+
     // 粗网格上扩散：低松弛迭代，热源块固定注入。
     // 扩散速度刻意放慢（松弛 0.12 + 每步 2 轮）：温度锋面以 ~2.4 块/秒推进，
     // 近火处形成稳定高温区，远处保持低温，梯度始终存在
@@ -293,6 +312,31 @@ class FireSimulation {
       for (let gi = 0; gi < gw * gh; gi++) {
         if (bt[gi] > 0.5) nxt[gi] = bt[gi];
         else nxt[gi] *= 0.995;
+      }
+      // 对流平流：风把热空气向下游搬运（半拉格朗日回溯取样）
+      // 在每轮迭代后做一次，幅度与局地风成正比
+      const adv = 0.35; // 平流强度
+      for (let by = 0; by < gh; by++) {
+        for (let bx = 0; bx < gw; bx++) {
+          const gi = by * gw + bx;
+          if (bt[gi] > 0.5) continue; // 热源不平流
+          const wxPx = this.blockWindX[gi], wyPx = this.blockWindY[gi];
+          if (!wxPx && !wyPx) continue;
+          // 回溯：上游块位置（块坐标，风单位 格/秒 折算为 块/秒）
+          const ux = bx - wxPx * this.lastDt * 0.06 * adv;
+          const uy = by - wyPx * this.lastDt * 0.06 * adv;
+          const bx0 = Math.max(0, Math.min(gw - 1, Math.floor(ux)));
+          const by0 = Math.max(0, Math.min(gh - 1, Math.floor(uy)));
+          const tx = Math.max(0, Math.min(1, ux - bx0));
+          const ty = Math.max(0, Math.min(1, uy - by0));
+          const i00 = by0 * gw + bx0;
+          const i10 = by0 * gw + Math.min(gw - 1, bx0 + 1);
+          const i01 = Math.min(gh - 1, by0 + 1) * gw + bx0;
+          const i11 = Math.min(gh - 1, by0 + 1) * gw + Math.min(gw - 1, bx0 + 1);
+          const src = (cur[i00] * (1 - tx) + cur[i10] * tx) * (1 - ty)
+                    + (cur[i01] * (1 - tx) + cur[i11] * tx) * ty;
+          nxt[gi] = nxt[gi] * (1 - adv) + src * adv;
+        }
       }
       const tmp = cur; cur = nxt; nxt = tmp;
     }
@@ -332,7 +376,8 @@ class FireSimulation {
   // 随机气流总强度随时间缓慢起伏，由 step 推进
   _updateNoise(dt) {
     if (!this.enableRandomGust) { this.gustAmp = 0; return; }
-    this.gustAmp = 0.7 + 0.3 * Math.sin(this.time * 0.4);
+    const scale = (this.lastParams && this.lastParams.gustScale) || 1;
+    this.gustAmp = (0.7 + 0.3 * Math.sin(this.time * 0.4)) * scale;
     for (const wv of this.noiseWaves) wv.phase += wv.speed * dt;
   }
 
@@ -442,41 +487,35 @@ class FireSimulation {
     return { burning, preheat, ash: ashCount, idle };
   }
 
-  // 灰烬被卷起：粗网格采样查风场，超阈值时在采样点周围卷走灰烬簇
-  // 注意：不要求采样点自身是灰烬，避免"采样点被清空后永远打不中"的稳态
+  // 灰烬被卷起：直接遍历灰烬格（灰烬量通常有限），每格独立查风+概率门控。
+  // 卷起-落地循环不会形成空腔：粒子 settle 回填位置由风场决定，下一帧照常检测
   _blowAsh(dt, w, h) {
     const threshold = this.rules.wind.ashBlow;
     if (threshold <= 0) return;
     const cells = this.cells;
     const cs = this.rules.cell.size;
-    const step = 6;
-    for (let y = 0; y < h; y += step) {
-      for (let x = 0; x < w; x += step) {
-        if (this.rng() > 0.08) continue;
-        const px = x * cs, py = y * cs;
-        const wind = this.windAt(px, py);
-        const speed = Math.sqrt(wind[0] * wind[0] + wind[1] * wind[1]);
-        if (speed < threshold) continue;
-        // 卷起该采样点附近一整簇灰烬（共享一次风场查询）
-        const R = 4;
-        this.forEachInDisk(x, y, R, j => {
-          if (cells[j] !== CELL_ASH) return;
-          cells[j] = CELL_EMPTY;
-          this.temp[j] = 0;
-          const jx = (j % w) * cs, jy = ((j / w) | 0) * cs;
-          this.particles.spawn({
-            x: jx + cs / 2, y: jy + cs / 2,
-            vx: wind[0] * 1.6 + (this.rng() - 0.5) * 25,
-            vy: wind[1] * 1.6 - 25 - this.rng() * 20,
-            grav: 45, drag: 0.5, windK: 2.4,
-            life: 8, maxLife: 8,
-            kind: "falling_ash",
-            color: "rgb(120,115,110)",
-            size: 3,
-            settle: true
-          });
-        });
-      }
+    for (let i = 0; i < cells.length; i++) {
+      if (cells[i] !== CELL_ASH || this.rng() > 0.04) continue;
+      const x = i % w, y = (i / w) | 0;
+      const px = x * cs, py = y * cs;
+      const wind = this.windAt(px, py);
+      const speed = Math.sqrt(wind[0] * wind[0] + wind[1] * wind[1]);
+      if (speed < threshold) continue;
+      cells[i] = CELL_EMPTY;
+      this.temp[i] = 0;
+      this.particles.spawn({
+        x: px + cs / 2, y: py + cs / 2,
+        vx: wind[0] * 1.6 + (this.rng() - 0.5) * 25,
+        vy: wind[1] * 1.6 - 25 - this.rng() * 20,
+        grav: 45, drag: 0.5, windK: 2.4,
+        life: 8, maxLife: 8,
+        kind: "falling_ash",
+        color: "rgb(120,115,110)",
+        size: 3,
+        settle: true,
+        // 滑翔时长随风速：风越大飘得越久，越容易出界
+        glide: 1.5 + Math.min(2.5, speed * 0.18) + this.rng() * 0.8
+      });
     }
   }
 
@@ -503,10 +542,14 @@ class FireSimulation {
     const ex = (cx + 0.5) * cs, ey = (cy + 0.5) * cs;
 
     if (def.gust > 0) {
-      if (this.gusts.length >= 12) this.gusts.shift();
+      if (this.gusts.length >= 24) this.gusts.shift();
       this.gusts.push({
-        x: ex, y: ey, radius: R * cs * 2.2,
-        power: def.gust, life: 0.6, dur: 0.6
+        x: ex, y: ey,
+        // 冲击波半径与威力挂钩：大威力炸药冲得更远
+        radius: R * cs * (2.5 + def.gust / 100),
+        power: def.gust,
+        life: 1.6 + def.gust / 120,   // 寿命 1.6~3 秒，随威力加长
+        dur: 1.6 + def.gust / 120
       });
     }
 

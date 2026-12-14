@@ -63,8 +63,8 @@ vm.runInContext(`
   do { s = sim.step(dt, p); ticks++; if (ticks > 3000) throw new Error('炸药未终止'); }
   while (!s.idle);
   console.log('炸药: ticks=' + ticks, 'ash=' + s.ash);
-  // 强风测试中部分灰烬被卷走，所以覆盖判定放宽
-  if (s.ash < 37000) throw new Error('连锁未覆盖');
+  // 冲击波寿命加长后强风把更多灰烬卷走，覆盖判定放宽
+  if (s.ash < 32000) throw new Error('连锁未覆盖');
 
   // 5. 强风吹灰烬 + 落地定居（测试关闭随机气流避免涡旋把灰烬吹回来）
   sim.fillAll(0);
@@ -77,7 +77,8 @@ vm.runInContext(`
   let ash0 = s.ash;
   for (let k = 0; k < 300 && s.ash > 0; k++) s = sim.step(dt, strong);
   console.log('吹灰: 初始=' + ash0, '300步后=' + s.ash);
-  if (s.ash >= ash0) throw new Error('灰烬未被卷起');
+  // 全量遍历灰烬格卷起，强风 300 步后应大幅减少（吹出画布或迁移）
+  if (s.ash > ash0 * 0.5) throw new Error('灰烬未被卷起');
 
   // 6. 灰烬笔刷与覆盖绘制（brush 统一入口）
   sim.fillAll(0);

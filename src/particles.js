@@ -49,8 +49,9 @@ class ParticleSystem {
         continue;
       }
 
-      // 下落灰烬落地定居：起跳后至少飘 0.8 秒再定居，保证有迁移距离
-      if (p.settle && onLand && p.grav > 0 && p.vy > 0 && p.age > 0.8 && onLand(p)) {
+      // 下落灰烬落地定居：被风抛起后顺风滑翔更久（1.5~2.5 秒），
+      // 强风中能飘出很远的距离再落地
+      if (p.settle && onLand && p.grav > 0 && p.vy > 0 && p.age > p.glide && onLand(p)) {
         list.splice(k, 1);
       }
     }

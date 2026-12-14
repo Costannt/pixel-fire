@@ -14,6 +14,7 @@
   },
   "wind": {
     "maxSpeed": 10,
+    "maxSpeedOverride": 60,
     "influence": 0.9,
     "fireWind": 0.5,
     "ashBlow": 8

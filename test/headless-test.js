@@ -19,26 +19,36 @@ vm.runInContext(`
   console.log('草地: ticks=' + ticks, 'ash=' + s.ash + '/40000');
   if (s.ash < 36000) throw new Error('蔓延覆盖率异常低');
 
-  // 2. 温度全场传播（热源投影，对角也应有可测温度）
-  sim.fillAll(0);
-  sim.ignite(100, 100);
-  for (let k = 0; k < 3; k++) sim.step(dt, p);
-  const diag = sim.temp[199 * 200 + 199];
+  // 2. 温度扩散：形状由传播模型决定（等温线应平滑，单调递减远离热源）
+  const simT = new FireSimulation(rules, 12345);
+  simT.fillAll(0);
+  simT.ignite(100, 100);
+  for (let k = 0; k < 6; k++) simT.step(dt, p);
+  const diag = simT.temp[199 * 200 + 199];
   if (diag < 0.005) throw new Error('温度未传播到对角');
-  console.log('温度传播: 对角=' + diag.toFixed(4), '近火=' + sim.temp[100 * 200 + 110].toFixed(3));
+  // 单调性：沿 y=100 从火心向右，温度应大体递减（允许小波动）
+  let violations = 0;
+  let prev = simT.temp[100 * 200 + 100];
+  for (let x = 104; x < 200; x += 4) {
+    const t = simT.temp[100 * 200 + x];
+    if (t > prev + 0.02) violations++;
+    prev = Math.max(prev, t);
+  }
+  console.log('温度传播: 对角=' + diag.toFixed(4), '单调性违例=' + violations);
+  if (violations > 3) throw new Error('温度场有非扩散伪影');
 
-  // 3. 火风强度缩放（采样点取火场外的温度坡面处）
+  // 3. 火风强度缩放（温度场需先收敛，多跑一些步；采样火场边缘坡面）
   const sim2 = new FireSimulation(rules, 555);
   sim2.fillAll(0);
   sim2.ignite(100, 100);
-  for (let k = 0; k < 6; k++) sim2.step(dt, { windSpeed: 0, windDirDeg: 0, fireWindScale: 5 });
-  const w5 = sim2.windAt(100 * 4, 20 * 4); // 火场北侧远处，温度从火场向外递减
+  for (let k = 0; k < 40; k++) sim2.step(dt, { windSpeed: 0, windDirDeg: 0, fireWindScale: 5 });
+  const w5 = sim2.windAt(100 * 4, 70 * 4);
   const mag5 = Math.hypot(w5[0], w5[1]);
   const sim3 = new FireSimulation(rules, 555);
   sim3.fillAll(0);
   sim3.ignite(100, 100);
-  for (let k = 0; k < 6; k++) sim3.step(dt, { windSpeed: 0, windDirDeg: 0, fireWindScale: 0 });
-  const w0 = sim3.windAt(100 * 4, 20 * 4);
+  for (let k = 0; k < 40; k++) sim3.step(dt, { windSpeed: 0, windDirDeg: 0, fireWindScale: 0 });
+  const w0 = sim3.windAt(100 * 4, 70 * 4);
   const mag0 = Math.hypot(w0[0], w0[1]);
   console.log('火风: 强度5=' + mag5.toFixed(2), '强度0=' + mag0.toFixed(2));
   if (mag5 <= mag0) throw new Error('火风缩放无效');
@@ -82,15 +92,23 @@ vm.runInContext(`
   for (let k = 0; k < 200; k++) sim.step(dt, p);
   console.log('空播: PASS (粒子已下落)');
 
-  // 8. 随机气流
+  // 8. 随机气流：开启后风场连续（相邻采样点风速差有界），且量级合理
   sim.enableRandomGust = true;
-  sim.step(dt, p);
-  if (sim.randomGusts.length < 3) throw new Error('随机气流未生成');
-  const wInGust = sim.windAt(sim.randomGusts[0].x, sim.randomGusts[0].y);
-  console.log('随机气流: 涡旋数=' + sim.randomGusts.length, '涡旋处风=' + Math.round(Math.hypot(wInGust[0], wInGust[1])));
+  for (let k = 0; k < 10; k++) sim.step(dt, p);
+  const s1 = sim.windAt(100 * 4, 100 * 4);
+  const s2 = sim.windAt(104 * 4, 100 * 4); // 相邻采样点（4 格 = 16px）
+  const s3 = sim.windAt(200 * 4, 200 * 4);
+  const mag1 = Math.hypot(s1[0], s1[1]);
+  const mag2 = Math.hypot(s2[0], s2[1]);
+  const mag3 = Math.hypot(s3[0], s3[1]);
+  console.log('随机气流: 中心=' + mag1.toFixed(2), '邻点=' + mag2.toFixed(2), '角上=' + mag3.toFixed(2));
+  if (mag1 < 0.5) throw new Error('随机气流未生效');
+  // 连续性：相邻 4 格的风速差不大于总量级的一半（光滑场）
+  if (Math.abs(mag1 - mag2) > Math.max(mag1, mag2) * 0.5 + 1) throw new Error('随机气流不连续');
   sim.enableRandomGust = false;
-  sim.step(dt, p);
-  if (sim.randomGusts.length !== 0) throw new Error('随机气流关闭失败');
+  for (let k = 0; k < 3; k++) sim.step(dt, p);
+  const sOff = sim.windAt(100 * 4, 100 * 4);
+  if (Math.hypot(sOff[0], sOff[1]) > 1) throw new Error('随机气流关闭失败');
 
   // 9. 烟花：每颗烟花都应产生图案粒子（清空后单颗验证）
   sim.clearAll();

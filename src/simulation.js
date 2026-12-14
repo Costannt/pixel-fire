@@ -28,9 +28,10 @@ class FireSimulation {
     this.defaultType = 0;
     this.particles = new ParticleSystem(rules.sim.particleCap);
     this.gusts = [];       // 爆炸气流
-    this.time = 0;         // 模拟累计时间，随机气流相位用
+    this.time = 0;         // 模拟累计时间，噪声场相位用
     this.enableRandomGust = false;
-    this.randomGusts = []; // 随机气流池
+    this.noiseWaves = [];  // 随机气流的流函数分量
+    this.gustAmp = 0;      // 随机气流总强度（随时间起伏）
     this.reset(seed);
   }
 
@@ -39,9 +40,30 @@ class FireSimulation {
     this.rng = mulberry32(seed);
     this.particles.list.length = 0;
     this.gusts.length = 0;
-    this.randomGusts.length = 0;
+    this._initNoise();
     this.time = 0;
     this.fillAll(this.defaultType);
+  }
+
+  // 随机气流：若干正弦波叠加成流函数，取旋度得风场。
+  // 全场 C∞ 连续，无边界截断，随时间缓慢演化
+  _initNoise() {
+    const cfg = this.rules.sim.randomGust;
+    this.noiseWaves = [];
+    const N = 4;
+    for (let k = 0; k < N; k++) {
+      const wavelength = cfg.minWavelength
+        + this.rng() * (cfg.maxWavelength - cfg.minWavelength);
+      const f = (Math.PI * 2) / wavelength;
+      const ang = this.rng() * Math.PI * 2;
+      this.noiseWaves.push({
+        fx: Math.cos(ang) * f,
+        fy: Math.sin(ang) * f,
+        amp: cfg.maxSpin * (0.4 + this.rng() * 0.35),
+        speed: 0.25 + this.rng() * 0.5,   // rad/s，决定演化快慢
+        phase: this.rng() * Math.PI * 2
+      });
+    }
   }
 
   fillAll(typeIndex) {
@@ -185,30 +207,25 @@ class FireSimulation {
       wy += (dy / d) * g.power * fall;
     }
 
-    // 随机气流：缓慢移动的紊乱涡团，切向+微径向，强度随时间脉动
-    for (const g of this.randomGusts) {
-      const dx = px - g.x, dy = py - g.y;
-      const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      if (d > g.radius) continue;
-      const fall = (1 - d / g.radius);
-      // 时间脉动：涡旋强度缓慢起伏，避免恒定旋转的机械感
-      const pulse = 0.6 + 0.4 * Math.sin(g.phase + d * 0.05);
-      const s = fall * g.strength * pulse;
-      // 切向为主
-      wx += (-dy / d) * g.spin * s;
-      wy += (dx / d) * g.spin * s;
-      // 微弱径向：偶有辐合/辐散，打破纯圆形
-      wx += (dx / d) * g.spin * 0.18 * s * Math.sin(g.phase * 1.7);
-      wy += (dy / d) * g.spin * 0.18 * s * Math.sin(g.phase * 1.7);
-      // 涡团整体漂移
-      wx += g.vx * fall * 0.6;
-      wy += g.vy * fall * 0.6;
+    // 随机气流：流函数 ψ 取旋度得风，正弦波叠加，全场光滑无截断
+    // ψ = Σ amp_k * sin(fx_k*x + fy_k*y + phase_k)；u = ∂ψ/∂y, v = -∂ψ/∂x
+    if (this.enableRandomGust) {
+      const cs = rules.cell.size;
+      const gx = px / cs, gy = py / cs;
+      for (const wv of this.noiseWaves) {
+        const s = Math.sin(wv.fx * gx + wv.fy * gy + wv.phase);
+        const c = Math.cos(wv.fx * gx + wv.fy * gy + wv.phase);
+        // u = amp * fy * cos(...)，v = -amp * fx * cos(...)
+        wx += wv.amp * wv.fy * c * this.gustAmp;
+        wy += -wv.amp * wv.fx * c * this.gustAmp;
+      }
     }
 
     return [wx, wy];
   }
 
-  // 全场温度扩散与梯度：基于上一步温度，整张画布都是传播范围
+  // 温度场：物理扩散决定形状。粗网格求解器（16 倍降采样），
+  // 每步多轮 Jacobi 迭代，信息逐秒传遍全图，形状完全由传播模型给出
   _buildGradient(dt) {
     const w = this.width, h = this.height;
     const temp = this.temp;
@@ -221,122 +238,99 @@ class FireSimulation {
     const t2 = this.temp2;
     t2.set(temp);
 
-    // 全场温度投影：先聚合粗网格热源，再向全图投影
-    // 聚合：每个 16x16 块取最大温度作为热源强度
-    temp.fill(0);
+    // 粗网格：16 倍降采样
     const step = 16;
-    const decay = 0.045;
     const gw = Math.ceil(w / step), gh = Math.ceil(h / step);
     if (!this.blockTemp || this.blockTemp.length !== gw * gh) {
       this.blockTemp = new Float32Array(gw * gh);
+      this.blockNext = new Float32Array(gw * gh);
     }
-    const bt = this.blockTemp;
-    for (let by = 0; by < gh; by++) {
-      for (let bx = 0; bx < gw; bx++) {
-        let m = 0;
-        const y1 = Math.min(h, (by + 1) * step), x1 = Math.min(w, (bx + 1) * step);
-        for (let y = by * step; y < y1; y++) {
-          const row = y * w + bx * step;
-          for (let x = bx * step; x < x1; x++) {
-            const t = t2[row + x];
-            if (t > m) m = t;
-          }
-        }
-        bt[by * gw + bx] = m;
-      }
-    }
-    // 投影：热源块向所有目标块按距离衰减
-    for (let by = 0; by < gh; by++) {
-      for (let bx = 0; bx < gw; bx++) {
-        const t = bt[by * gw + bx];
-        if (t < 0.15) continue;
-        for (let gy = 0; gy < gh; gy++) {
-          const dy = (gy - by) * step;
-          for (let gx = 0; gx < gw; gx++) {
-            const dx = (gx - bx) * step;
-            const d = Math.sqrt(dx * dx + dy * dy);
-            const v = t / (1 + d * decay);
-            const gi = gy * gw + gx;
-            if (v > bt[gi]) bt[gi] = v;
-          }
-        }
-      }
-    }
-    // 放大到全图：双线性插值，消除块状边界
-    const half = step / 2;
-    for (let y = 0; y < h; y++) {
-      const fy = (y + half) / step - 0.5;
-      const by0 = Math.max(0, Math.min(gh - 1, Math.floor(fy)));
-      const by1 = Math.min(gh - 1, by0 + 1);
-      const wy = Math.max(0, Math.min(1, fy - by0));
-      const row = y * w;
-      const r0 = by0 * gw, r1 = by1 * gw;
-      for (let x = 0; x < w; x++) {
-        const fx = (x + half) / step - 0.5;
-        const bx0 = Math.max(0, Math.min(gw - 1, Math.floor(fx)));
-        const bx1 = Math.min(gw - 1, bx0 + 1);
-        const wx = Math.max(0, Math.min(1, fx - bx0));
-        const v00 = bt[r0 + bx0], v10 = bt[r0 + bx1];
-        const v01 = bt[r1 + bx0], v11 = bt[r1 + bx1];
-        temp[row + x] = (v00 * (1 - wx) + v10 * wx) * (1 - wy)
-                      + (v01 * (1 - wx) + v11 * wx) * wy;
-      }
+    const bt = this.blockTemp, bn = this.blockNext;
+
+    // 聚合：活跃热源（燃烧=1、预热=0.5）直接作为块温度来源，
+    // 与上一步残留温度合并。这样扩散平滑场不会稀释真实热源
+    bt.fill(0);
+    const cells = this.cells;
+    for (let i = 0; i < n; i++) {
+      let t = 0;
+      if (cells[i] === CELL_BURNING) t = 1;
+      else if (cells[i] === CELL_PREHEAT) t = 0.5;
+      else if (t2[i] > t) t = t2[i] * 0.85; // 余温逐步衰减
+      if (t <= 0.08) continue;
+      const bx = (i % w) / step | 0, by = (i / w) / step | 0;
+      const gi = by * gw + bx;
+      if (t > bt[gi]) bt[gi] = t;
     }
 
-    // 梯度（中心差分，步长 8），火风强度系数由用户滑块控制
+    // 粗网格上扩散：多轮四邻平均迭代，热源块每轮固定回原值。
+    // 增量式：cur 初值用上一步的 blockResult（温度场有记忆），
+    // 温度场随时间收敛到稳态热传导解，与真实瞬态过程一致
+    const rounds = 16;
+    const prev = this.blockResult || bn;
+    bn.set(prev);
+    // 热源块立即置为热源值
+    for (let gi = 0; gi < gw * gh; gi++) {
+      if (bt[gi] > 0.5) bn[gi] = bt[gi];
+      else if (bt[gi] > 0 && bn[gi] < bt[gi]) bn[gi] = bt[gi];
+    }
+    let cur = bn, nxt = bt;
+    for (let r = 0; r < rounds; r++) {
+      for (let by = 0; by < gh; by++) {
+        for (let bx = 0; bx < gw; bx++) {
+          const gi = by * gw + bx;
+          let sum = cur[gi];
+          let cnt = 1;
+          if (bx > 0) { sum += cur[gi - 1]; cnt++; }
+          if (bx < gw - 1) { sum += cur[gi + 1]; cnt++; }
+          if (by > 0) { sum += cur[gi - gw]; cnt++; }
+          if (by < gh - 1) { sum += cur[gi + gw]; cnt++; }
+          nxt[gi] = sum / cnt;
+        }
+      }
+      // 固定热源块：热源持续注入温度
+      for (let gi = 0; gi < gw * gh; gi++) {
+        if (bt[gi] > 0.5) nxt[gi] = bt[gi];
+      }
+      const tmp = cur; cur = nxt; nxt = tmp;
+    }
+    // 结果在 cur 里（最后一次迭代写入的数组），缓存供下一步作初值
+    const result = cur;
+    this.blockResult = cur;
+
+    // 上采样到全图 + 梯度：每块内插值权重相同，按块区间批量写入避免逐格重复计算
     const k = this.fireWindScale;
-    if (k <= 0) { this.gradX.fill(0); this.gradY.fill(0); return; }
-    const gs = 8; // 梯度采样步长，与温度场的低频特征匹配
-    for (let y = 0; y < h; y++) {
-      const row = y * w;
-      const yUp = Math.max(0, y - gs) * w, yDn = Math.min(h - 1, y + gs) * w;
-      for (let x = 0; x < w; x++) {
-        const i = row + x;
-        const gx = temp[row + Math.min(w - 1, x + gs)] - temp[row + Math.max(0, x - gs)];
-        const gy = temp[yDn + x] - temp[yUp + x];
-        // 从低温指向高温，气流流向热源
-        this.gradX[i] = gx * k * 5;
-        this.gradY[i] = gy * k * 5;
+    for (let by = 0; by < gh; by++) {
+      // 该块行覆盖的像素行范围
+      const py0 = by === 0 ? 0 : ((by - 0.5) * step) | 0;
+      const py1 = by === gh - 1 ? h : (((by + 0.5) * step) | 0);
+      for (let bx = 0; bx < gw; bx++) {
+        const px0 = bx === 0 ? 0 : ((bx - 0.5) * step) | 0;
+        const px1 = bx === gw - 1 ? w : (((bx + 0.5) * step) | 0);
+        const c = result[by * gw + bx];
+        // 块中心值直接填充；梯度用相邻块差分
+        const gxv = k > 0
+          ? (result[by * gw + Math.min(gw - 1, bx + 1)] - result[by * gw + Math.max(0, bx - 1)]) * k * 5 / (2 * step)
+          : 0;
+        const gyv = k > 0
+          ? (result[Math.min(gh - 1, by + 1) * gw + bx] - result[Math.max(0, by - 1) * gw + bx]) * k * 5 / (2 * step)
+          : 0;
+        for (let y = py0; y < py1; y++) {
+          const row = y * w;
+          for (let x = px0; x < px1; x++) {
+            temp[row + x] = c;
+            this.gradX[row + x] = gxv;
+            this.gradY[row + x] = gyv;
+          }
+        }
       }
     }
   }
 
-  // 更新随机气流池：涡旋有寿命，周期性重生
-  _updateRandomGusts(dt) {
-    if (!this.enableRandomGust) { this.randomGusts.length = 0; return; }
-    const cfg = this.rules.sim.randomGust;
-    // 池数量按画布面积算
-    const target = Math.max(3, Math.round((this.width * this.height) / 5000));
-    while (this.randomGusts.length < target) {
-      this.randomGusts.push(this._makeGust(cfg));
-    }
-    for (let k = 0; k < this.randomGusts.length; k++) {
-      const g = this.randomGusts[k];
-      g.life -= dt;
-      g.x += g.vx * dt;
-      g.y += g.vy * dt;
-      // 相位推进，让涡旋强度随时间起伏
-      g.phase += dt * 0.7;
-      if (g.life <= 0 || g.x < -g.radius || g.x > this.width * this.rules.cell.size + g.radius
-        || g.y < -g.radius || g.y > this.height * this.rules.cell.size + g.radius) {
-        this.randomGusts[k] = this._makeGust(cfg);
-      }
-    }
-  }
-
-  _makeGust(cfg) {
-    const cs = this.rules.cell.size;
-    return {
-      x: this.rng() * this.width * cs,
-      y: this.rng() * this.height * cs,
-      vx: (this.rng() - 0.5) * 25,
-      vy: (this.rng() - 0.5) * 25,
-      radius: (cfg.minRadius + this.rng() * (cfg.maxRadius - cfg.minRadius)) * cs,
-      strength: 0.75 + this.rng() * 0.5,
-      spin: (this.rng() < 0.5 ? -1 : 1) * (cfg.maxSpin * (0.5 + this.rng() * 0.5)),
-      phase: this.rng() * 6.28,
-      life: cfg.minLife + this.rng() * (cfg.maxLife - cfg.minLife)
-    };
+  // 随机气流总强度随时间缓慢起伏，由 step 推进
+  _updateNoise(dt) {
+    if (!this.enableRandomGust) { this.gustAmp = 0; return; }
+    this.gustAmp = 0.7 + 0.3 * Math.sin(this.time * 0.4);
+    for (const wv of this.noiseWaves) wv.phase += wv.speed * dt;
   }
 
   step(dt, p) {
@@ -348,7 +342,7 @@ class FireSimulation {
     const cells = this.cells, fuel = this.fuel, heat = this.heat, temp = this.temp;
     const typeDefs = this.typeDefs;
 
-    this._updateRandomGusts(dt);
+    this._updateNoise(dt);
 
     const rad = (p.windDirDeg * Math.PI) / 180;
     const windX = Math.sin(rad);

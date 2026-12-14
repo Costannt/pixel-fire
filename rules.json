@@ -8,9 +8,8 @@
     "headwindCutoff": 1.85,
     "particleCap": 4000,
     "randomGust": {
-      "minRadius": 15, "maxRadius": 45,
-      "maxSpin": 60,
-      "minLife": 4, "maxLife": 10
+      "minWavelength": 30, "maxWavelength": 110,
+      "maxSpin": 26
     }
   },
   "wind": {

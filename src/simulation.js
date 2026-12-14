@@ -262,10 +262,11 @@ class FireSimulation {
       if (t > bt[gi]) bt[gi] = t;
     }
 
-    // 粗网格上扩散：多轮四邻平均迭代，热源块每轮固定回原值。
-    // 增量式：cur 初值用上一步的 blockResult（温度场有记忆），
-    // 温度场随时间收敛到稳态热传导解，与真实瞬态过程一致
-    const rounds = 16;
+    // 粗网格上扩散：低松弛迭代，热源块固定注入。
+    // 扩散速度刻意放慢（松弛 0.12 + 每步 2 轮）：温度锋面以 ~2.4 块/秒推进，
+    // 近火处形成稳定高温区，远处保持低温，梯度始终存在
+    const rounds = 2;
+    const relax = 0.12;
     const prev = this.blockResult || bn;
     bn.set(prev);
     // 热源块立即置为热源值
@@ -284,12 +285,14 @@ class FireSimulation {
           if (bx < gw - 1) { sum += cur[gi + 1]; cnt++; }
           if (by > 0) { sum += cur[gi - gw]; cnt++; }
           if (by < gh - 1) { sum += cur[gi + gw]; cnt++; }
-          nxt[gi] = sum / cnt;
+          // 低松弛：nxt = cur + relax * (邻平均 - cur)
+          nxt[gi] = cur[gi] + relax * (sum / cnt - cur[gi]);
         }
       }
-      // 固定热源块：热源持续注入温度
+      // 固定热源块：热源持续注入温度；非热源块缓慢全局冷却（散热到环境）
       for (let gi = 0; gi < gw * gh; gi++) {
         if (bt[gi] > 0.5) nxt[gi] = bt[gi];
+        else nxt[gi] *= 0.995;
       }
       const tmp = cur; cur = nxt; nxt = tmp;
     }

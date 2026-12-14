@@ -177,20 +177,18 @@ async function init() {
   canvas.addEventListener("pointerup", () => { painting = false; });
 
   // ---- 主循环 ----
+  // 无条件步进：无火时温度冷却、灰烬飘动、随机气流仍持续演化
   let acc = 0, last = performance.now();
 
   function frame(now) {
     const dt = Math.min(100, now - last) / 1000;
     last = now;
 
-    if (running) {
-      acc += dt;
-      const step = 1 / rules.sim.ticksPerSecond;
-      while (acc >= step) {
-        acc -= step;
-        const stats = sim.step(step, mainRuntime);
-        if (stats.idle) { running = false; break; }
-      }
+    acc += dt;
+    const step = 1 / rules.sim.ticksPerSecond;
+    while (acc >= step) {
+      acc -= step;
+      sim.step(step, mainRuntime);
     }
     renderer.render(sim);
 

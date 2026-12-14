@@ -20,12 +20,13 @@ vm.runInContext(`
   if (s.ash < 36000) throw new Error('蔓延覆盖率异常低');
 
   // 2. 温度扩散：形状由传播模型决定（等温线应平滑，单调递减远离热源）
+  // 慢扩散下温度锋面逐步推进，火缘与远端保持稳定梯度
   const simT = new FireSimulation(rules, 12345);
   simT.fillAll(0);
   simT.ignite(100, 100);
-  for (let k = 0; k < 6; k++) simT.step(dt, p);
-  const diag = simT.temp[199 * 200 + 199];
-  if (diag < 0.005) throw new Error('温度未传播到对角');
+  for (let k = 0; k < 40; k++) simT.step(dt, p);
+  const near = simT.temp[100 * 200 + 116];
+  const far = simT.temp[100 * 200 + 196];
   // 单调性：沿 y=100 从火心向右，温度应大体递减（允许小波动）
   let violations = 0;
   let prev = simT.temp[100 * 200 + 100];
@@ -34,7 +35,9 @@ vm.runInContext(`
     if (t > prev + 0.02) violations++;
     prev = Math.max(prev, t);
   }
-  console.log('温度传播: 对角=' + diag.toFixed(4), '单调性违例=' + violations);
+  console.log('温度梯度: 火缘=' + near.toFixed(4), '远端=' + far.toFixed(4),
+    '比值=' + (near / far).toFixed(1), '单调性违例=' + violations);
+  if (near / far < 2) throw new Error('温度梯度未形成');
   if (violations > 3) throw new Error('温度场有非扩散伪影');
 
   // 3. 火风强度缩放（温度场需先收敛，多跑一些步；采样火场边缘坡面）

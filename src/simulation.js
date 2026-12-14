@@ -272,7 +272,7 @@ class FireSimulation {
       this.blockWindY = new Float32Array(gw * gh);
     }
     const bwx = this.blockWindX, bwy = this.blockWindY;
-    const cs = rules.cell.size;
+    const cs = this.rules.cell.size;
     for (let by = 0; by < gh; by++) {
       for (let bx = 0; bx < gw; bx++) {
         const wv = this.windAt((bx + 0.5) * step * cs, (by + 0.5) * step * cs);

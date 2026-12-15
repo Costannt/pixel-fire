@@ -29,7 +29,8 @@ class ParticleSystem {
 
   // windFn(px, py, vx, vy) 返回 [wx, wy]
   // onLand(p) 处理落地定居；返回 true 表示粒子被移除
-  update(dt, windFn, onLand, bounds) {
+  // onTick(p) 每步相变/事件钩子；返回 true 表示粒子被移除（如雨滴落地）
+  update(dt, windFn, onLand, bounds, onTick) {
     const list = this.list;
     for (let k = list.length - 1; k >= 0; k--) {
       const p = list[k];
@@ -45,6 +46,12 @@ class ParticleSystem {
 
       // 出界销毁
       if (bounds && (p.x < 0 || p.y < 0 || p.x > bounds.w || p.y > bounds.h)) {
+        list.splice(k, 1);
+        continue;
+      }
+
+      // 相变钩子（蒸汽→雨、雨落地润湿等）
+      if (onTick && onTick(p)) {
         list.splice(k, 1);
         continue;
       }

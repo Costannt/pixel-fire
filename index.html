@@ -45,7 +45,12 @@
         <button id="windFuncApply" title="应用函数">→</button></label>
       <span id="windFuncHint" class="hint">t=秒。支持 sin cos tan abs sqrt exp log pow 及四则运算</span>
 
-      <div class="tools" id="toolBar"></div>
+      <div class="itemBar" id="itemBarCommon"></div>
+
+      <div class="moreWrap">
+        <button id="moreToggle" class="moreToggle">更多物品 ▾</button>
+        <div class="itemBar" id="itemBarMore" style="display:none"></div>
+      </div>
 
       <div id="fanControls" style="display:none">
         <label class="row">风扇风速 <input type="range" id="fanSpeed" min="0" max="20" step="0.5" value="8">
@@ -58,7 +63,6 @@
         </select></label>
       </div>
 
-      <label class="row">笔刷材料 <select id="brushType"></select></label>
       <label class="row">笔刷形状 <select id="brushShape">
         <option value="circle">圆形</option>
         <option value="square">方形</option>
@@ -84,12 +88,17 @@
     </aside>
   </main>
 
+  <div id="cursorGhost" class="cursorGhost" style="display:none">
+    <canvas id="cursorGhostCanvas" width="30" height="30"></canvas>
+  </div>
+
   <script src="src/params.js"></script>
   <script src="src/fire-styles.js"></script>
   <script src="src/particles.js"></script>
   <script src="src/simulation.js"></script>
   <script src="src/renderer.js"></script>
   <script src="src/wind-dial.js"></script>
+  <script src="src/icons.js"></script>
   <script src="src/main.js"></script>
 </body>
 </html>

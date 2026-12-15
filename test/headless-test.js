@@ -248,5 +248,77 @@ vm.runInContext(`
     console.log("风扇: 四模式方向/幅值/形状/稳定性 PASS");
   }
 
+  // 12. 水：降温灭火 / 湿燃料点不着 / 高温汽化 / 蒸汽成雨润湿 / 浇透炸药 / 强风搬水
+  {
+    const at = (x, y) => y * 200 + x;
+
+    // 12.1 浇水灭火（燃烧格被水浇回未燃燃料）
+    const sw1 = new FireSimulation(rules, 111);
+    sw1.clearAll();
+    sw1.brush(50, 50, 0, 0);
+    sw1.ignite(50, 50);
+    sw1.paintWater(50, 50, 1, "circle");
+    if (sw1.water[at(50, 50)] <= 0.3) throw new Error("浇水未记录含水量");
+    for (let k = 0; k < 5; k++) sw1.step(dt, p);
+    if (sw1.cells[at(50, 50)] === 2) throw new Error("水未浇灭火焰");
+    console.log("水灭火: PASS (状态=" + sw1.cells[at(50, 50)] + ", 余水=" + sw1.water[at(50, 50)].toFixed(2) + ")");
+
+    // 12.2 湿燃料点不着
+    const sw2 = new FireSimulation(rules, 112);
+    sw2.clearAll();
+    sw2.brush(60, 60, 2, 0);
+    sw2.paintWater(60, 60, 3, "circle");
+    if (sw2.ignite(60, 60)) throw new Error("湿燃料不应被点着");
+
+    // 12.3 高温汽化生蒸汽，并消耗水
+    const sw3 = new FireSimulation(rules, 113);
+    sw3.clearAll();
+    sw3.water[at(80, 80)] = 1; sw3.hasWater = true; sw3.temp[at(80, 80)] = 0.95;
+    sw3.step(dt, p);
+    const steamN = sw3.particles.list.filter(x => x.kind === "steam" || x.kind === "rain").length;
+    if (steamN < 1) throw new Error("高温水未汽化");
+    if (sw3.water[at(80, 80)] >= 1) throw new Error("汽化未消耗水");
+    console.log("高温汽化: PASS (蒸汽粒子=" + steamN + ")");
+
+    // 12.4 蒸汽遇冷成雨并润湿地面
+    const sw4 = new FireSimulation(rules, 114);
+    sw4.clearAll();
+    sw4.particles.spawn({ x: 100 * rules.cell.size + 2, y: 150, vx: 0, vy: -10, grav: -26, drag: 0.5, windK: 1.5, life: 4, maxLife: 4, kind: "steam", size: 3, phase: "steam" });
+    let sawRain = false;
+    for (let k = 0; k < 60; k++) { sw4.step(dt, p); if (sw4.particles.list.some(x => x.kind === "rain")) sawRain = true; }
+    let wet = 0;
+    for (let i = 0; i < sw4.water.length; i++) if (sw4.water[i] > 0.05) wet++;
+    if (!sawRain) throw new Error("蒸汽未能冷凝成雨");
+    if (wet < 1) throw new Error("降雨未润湿地面");
+    console.log("蒸汽成雨: PASS (润湿格数=" + wet + ")");
+
+    // 12.5 浇透炸药报废
+    const sw5 = new FireSimulation(rules, 115);
+    sw5.fillAll(4); // 重型炸药
+    sw5.paintWater(100, 100, 5, "circle");
+    sw5.step(dt, p);
+    if (sw5.cells[at(100, 100)] !== 4) throw new Error("湿炸药未被浇废");
+    console.log("浇灭炸药: PASS (被浇处已成空地)");
+
+    // 12.6 强风搬水、弱风不动（水比灰烬重，阈值更高）
+    const sw6 = new FireSimulation(rules, 116);
+    sw6.clearAll(); sw6.water[at(100, 100)] = 1; sw6.hasWater = true;
+    const gale = { windSpeed: 20, windDirDeg: 90, fireWindScale: 0 };
+    for (let k = 0; k < 10; k++) sw6.step(dt, gale);
+    let east = 0, total = 0;
+    for (let x = 101; x <= 125; x++) east += sw6.water[at(x, 100)];
+    for (let x = 0; x < 200; x++) total += sw6.water[at(x, 100)];
+    if (!(east > 0.4)) throw new Error("强风未把水吹走: " + east.toFixed(3));
+    if (Math.abs(total - 1) > 0.2) throw new Error("搬水总量不守恒: " + total.toFixed(3));
+    const sw7 = new FireSimulation(rules, 117);
+    sw7.clearAll(); sw7.water[at(100, 100)] = 1; sw7.hasWater = true;
+    const breeze = { windSpeed: 8, windDirDeg: 90, fireWindScale: 0 };
+    for (let k = 0; k < 10; k++) sw7.step(dt, breeze);
+    let east2 = 0;
+    for (let x = 101; x <= 125; x++) east2 += sw7.water[at(x, 100)];
+    if (east2 > 0.01) throw new Error("弱风不该吹动水: " + east2.toFixed(3));
+    console.log("风吹水: PASS (强风下游=" + east.toFixed(2) + ", 弱风下游=" + east2.toFixed(2) + ")");
+  }
+
   console.log('ALL PASS');
 `, ctx);

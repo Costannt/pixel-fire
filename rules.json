@@ -19,6 +19,16 @@
     "fireWind": 0.5,
     "ashBlow": 8
   },
+  "water": {
+    "paintAmount": 0.7,
+    "coolFactor": 2.0,
+    "steamTemp": 0.72,
+    "condenseTemp": 0.12,
+    "igniteBlock": 0.18,
+    "ruinExplosive": 0.4,
+    "extinguish": 0.35,
+    "blowSpeed": 16
+  },
   "slope": { "influence": 0.0 },
   "fuelTypes": {
     "grass":     { "name": "干燥草地", "fuelValue": 40,  "burnRate": 4,  "ignitionDelay": 4 },

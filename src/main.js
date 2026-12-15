@@ -11,19 +11,27 @@ let mainRuntime = {
   fireWindScale: 1  // 火风强度倍率
 };
 
-// 工具注册表：工具栏按钮由它生成，新增工具只需要在这里加一项
-const TOOLS = [
-  { key: "ignite", label: "点火" },
-  { key: "brush", label: "笔刷" },
-  { key: "erase", label: "橡皮擦" },
-  { key: "extinguish", label: "灭火器" },
+// 物品注册表：工具栏槽位由它生成。common=true 的放外面（常用），
+// 其余收进「更多物品」。fuelName 对应 rules.fuelTypes 的键，用来涂对应燃料。
+const ITEMS = [
+  { key: "ignite", label: "点火", common: true },
+  { key: "grass", label: "草地", common: true, fuelName: "grass" },
+  { key: "water", label: "水", common: true },
+  { key: "erase", label: "橡皮擦", common: true },
+  { key: "extinguish", label: "灭火器", common: true },
+  { key: "shrub", label: "灌木", fuelName: "shrub" },
+  { key: "forest", label: "林地", fuelName: "forest" },
+  { key: "explosive", label: "小型炸药", fuelName: "explosive" },
+  { key: "tnt", label: "重型炸药", fuelName: "tnt" },
+  { key: "fireworks", label: "烟花", fuelName: "fireworks" },
+  { key: "ash", label: "灰烬" },
+  { key: "ashAir", label: "空播灰烬" },
   { key: "fan", label: "风扇" }
 ];
 
 // 工具状态
 const tool = {
   mode: "ignite",
-  brushType: 0,   // 燃料编号或 "ash" / "ashAir"
   brushShape: "circle", // 笔刷形状：circle/square/diamond/triangle/invTriangle/cross/star/ring
   size: 3
 };
@@ -190,25 +198,60 @@ async function init() {
     sim.enableRandomGust = e.target.checked;
   });
 
-  // ---- 工具栏（由 TOOLS 注册表生成，统一管理所有工具）----
-  const toolBar = document.getElementById("toolBar");
+  // ---- 物品栏（常用在外，其余收进「更多物品」，每个槽位一张贴图）----
+  const itemBarCommon = document.getElementById("itemBarCommon");
+  const itemBarMore = document.getElementById("itemBarMore");
+  const moreToggle = document.getElementById("moreToggle");
   const fanControls = document.getElementById("fanControls");
-  const toolButtons = {};
-  TOOLS.forEach(def => {
-    const btn = document.createElement("button");
-    btn.textContent = def.label;
-    btn.dataset.tool = def.key;
-    btn.addEventListener("click", () => selectTool(def.key));
-    toolBar.appendChild(btn);
-    toolButtons[def.key] = btn;
+  const ghost = document.getElementById("cursorGhost");
+  const ghostCanvas = document.getElementById("cursorGhostCanvas");
+  const ghostCtx = ghostCanvas.getContext("2d");
+  const itemButtons = {};
+
+  // 把燃料名映射到类型编号（rules.fuelTypes 顺序）
+  ITEMS.forEach(it => {
+    if (it.fuelName) {
+      const idx = sim.typeKeys.indexOf(it.fuelName);
+      it.typeIndex = idx >= 0 ? idx : 0;
+    }
   });
-  function selectTool(key) {
+
+  function makeSlot(def) {
+    const btn = document.createElement("button");
+    btn.className = "itemSlot";
+    btn.dataset.item = def.key;
+    btn.title = def.label;
+    const cv = document.createElement("canvas");
+    cv.width = 26;
+    cv.height = 26;
+    paintIcon(cv.getContext("2d"), def.key, 26);
+    const span = document.createElement("span");
+    span.textContent = def.label;
+    btn.appendChild(cv);
+    btn.appendChild(span);
+    btn.addEventListener("click", () => selectItem(def.key));
+    itemButtons[def.key] = btn;
+    return btn;
+  }
+  ITEMS.forEach(def => {
+    (def.common ? itemBarCommon : itemBarMore).appendChild(makeSlot(def));
+  });
+
+  function selectItem(key) {
     tool.mode = key;
     if (key !== "fan") fan.on = false;
     fanControls.style.display = key === "fan" ? "" : "none";
-    Object.keys(toolButtons).forEach(k => toolButtons[k].classList.toggle("active", k === key));
+    Object.keys(itemButtons).forEach(k => itemButtons[k].classList.toggle("active", k === key));
+    // 光标贴着当前物品的贴图
+    paintCursorIcon(ghostCtx, key, ghostCanvas.width);
   }
-  selectTool("ignite");
+  selectItem("ignite");
+
+  moreToggle.addEventListener("click", () => {
+    const open = itemBarMore.style.display === "none";
+    itemBarMore.style.display = open ? "" : "none";
+    moreToggle.textContent = open ? "更多物品 ▴" : "更多物品 ▾";
+  });
 
   // ---- 风扇参数 ----
   const fanSpeed = document.getElementById("fanSpeed");
@@ -220,27 +263,6 @@ async function init() {
   const fanMode = document.getElementById("fanMode");
   fan.mode = fanMode.value;
   fanMode.addEventListener("change", () => { fan.mode = fanMode.value; });
-
-  const brushType = document.getElementById("brushType");
-  sim.typeKeys.forEach((key, idx) => {
-    const opt = document.createElement("option");
-    opt.value = idx;
-    opt.textContent = sim.typeDefs[idx].name;
-    brushType.appendChild(opt);
-  });
-  // 灰烬作为可绘制材料加入选择框（含空播两种方式）
-  const ashOpt = document.createElement("option");
-  ashOpt.value = "ash";
-  ashOpt.textContent = "灰烬（地面）";
-  brushType.appendChild(ashOpt);
-  const ashAirOpt = document.createElement("option");
-  ashAirOpt.value = "ashAir";
-  ashAirOpt.textContent = "灰烬（空中播撒）";
-  brushType.appendChild(ashAirOpt);
-  brushType.addEventListener("change", () => {
-    tool.brushType = brushType.value === "ash" || brushType.value === "ashAir"
-      ? brushType.value : Number(brushType.value);
-  });
 
   const brushSize = document.getElementById("brushSize");
   brushSize.addEventListener("input", () => {
@@ -290,16 +312,34 @@ async function init() {
     const rect = canvas.getBoundingClientRect();
     const x = Math.floor((e.clientX - rect.left) / cs);
     const y = Math.floor((e.clientY - rect.top) / cs);
-    if (tool.mode === "ignite") {
+    const mode = tool.mode;
+    if (mode === "ignite") {
       if (sim.ignite(x, y)) running = true;
-    } else if (tool.mode === "brush") {
-      sim.brush(x, y, tool.size, tool.brushType, tool.brushShape);
-    } else if (tool.mode === "erase") {
+    } else if (mode === "erase") {
       sim.erase(x, y, tool.size, tool.brushShape);
-    } else if (tool.mode === "extinguish") {
+    } else if (mode === "extinguish") {
       sim.extinguish(x, y, tool.size, tool.brushShape);
+    } else if (mode === "water") {
+      sim.paintWater(x, y, tool.size, tool.brushShape);
+    } else if (mode === "ash") {
+      sim.paintAsh(x, y, tool.size, tool.brushShape);
+    } else if (mode === "ashAir") {
+      sim.sprinkleAsh(x, y, tool.size, Math.max(2, tool.size * 2), tool.brushShape);
+    } else if (mode === "fan") {
+      // 风扇不落笔，只在主循环里把位置交给模拟器
+    } else {
+      // 其余带 fuelName 的物品都是涂对应燃料
+      const def = ITEMS.find(it => it.key === mode);
+      if (def && def.typeIndex !== undefined) {
+        sim.brush(x, y, tool.size, def.typeIndex, tool.brushShape);
+      }
     }
-    // 风扇不落笔，只在主循环里把位置交给模拟器
+  };
+
+  // 光标贴图跟随鼠标
+  const moveGhost = (e) => {
+    ghost.style.left = e.clientX + "px";
+    ghost.style.top = e.clientY + "px";
   };
 
   // 记录光标所在的格坐标，风扇范围跟着它走
@@ -308,8 +348,10 @@ async function init() {
     fan.cx = Math.floor((e.clientX - rect.left) / cs);
     fan.cy = Math.floor((e.clientY - rect.top) / cs);
     if (tool.mode === "fan") fan.on = true;
+    moveGhost(e);
   };
 
+  canvas.addEventListener("pointerenter", (e) => { ghost.style.display = "block"; moveGhost(e); });
   canvas.addEventListener("pointerdown", (e) => {
     painting = true;
     canvas.setPointerCapture(e.pointerId);
@@ -321,7 +363,7 @@ async function init() {
     if (painting && tool.mode !== "ignite" && tool.mode !== "fan") applyTool(e);
   });
   canvas.addEventListener("pointerup", () => { painting = false; });
-  canvas.addEventListener("pointerleave", () => { fan.on = false; });
+  canvas.addEventListener("pointerleave", () => { fan.on = false; ghost.style.display = "none"; });
 
   // ---- 主循环 ----
   // 无条件步进：无火时温度冷却、灰烬飘动、随机气流仍持续演化

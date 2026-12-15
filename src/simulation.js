@@ -333,6 +333,8 @@ class FireSimulation {
     this.fuel = new Float32Array(n);
     this.fuelMax = new Float32Array(n);
     this.temp = new Float32Array(n);
+    this.water = new Float32Array(n);   // 每格含水量 0~1（与燃料状态并存的独立场）
+    this.hasWater = false;
     const def = this.typeDefs[typeIndex];
     this.fuel.fill(def.fuelValue);
     this.fuelMax.fill(def.fuelValue);
@@ -343,6 +345,8 @@ class FireSimulation {
     if (!this.cells) return; // 构造期数组还没建，无须清理
     this.cells.fill(CELL_EMPTY);
     this.temp.fill(0);
+    if (this.water) this.water.fill(0);
+    this.hasWater = false;
     // 块级温度求解器状态与流体速度场一并清零，否则旧状态渗入下一局
     if (this.blockTemp) this.blockTemp.fill(0);
     if (this.blockNext) this.blockNext.fill(0);
@@ -456,6 +460,34 @@ class FireSimulation {
     });
   }
 
+  // 浇水笔刷：往格子里累加含水量（0~1），顺带立即压一下温度。
+  // 水是独立场，可以和燃料/灰烬/空地叠加——湿燃料烧不着，湿炸药会报废。
+  paintWater(cx, cy, radius, shape) {
+    const amt = (this.rules.water && this.rules.water.paintAmount) || 0.7;
+    this.forEachInShape(cx, cy, radius, shape, i => {
+      this.water[i] = Math.min(1, this.water[i] + amt);
+      this.temp[i] *= 0.6;
+    });
+    this.hasWater = true;
+  }
+
+  // 在圆形范围内加水（降雨落地用），并顺手给燃烧中的格子降一点温
+  addWaterRadius(cx, cy, radius, amt) {
+    if (!this.water) return;
+    const r = Math.max(0, Math.floor(radius));
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r) continue;
+        const x = cx + dx, y = cy + dy;
+        if (x < 0 || y < 0 || x >= this.width || y >= this.height) continue;
+        const i = y * this.width + x;
+        this.water[i] = Math.min(1, this.water[i] + amt);
+        this.temp[i] *= 0.85;
+      }
+    }
+    this.hasWater = true;
+  }
+
   // 空中播撒灰烬：生成飘落粒子，落点由风和重力决定
   sprinkleAsh(cx, cy, radius, count, shape) {
     const cs = this.rules.cell.size;
@@ -510,6 +542,9 @@ class FireSimulation {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height) return false;
     const i = y * this.width + x;
     if (this.cells[i] !== CELL_FUEL) return false;
+    // 湿燃料点不着
+    const block = (this.rules.water && this.rules.water.igniteBlock) || 0.18;
+    if (this.water && this.water[i] > block) return false;
     this.cells[i] = CELL_BURNING;
     const def = this.typeDefs[this.fuelType[i]];
     this.heat[i] = def.explosive ? def.fuse : 0;
@@ -780,6 +815,17 @@ class FireSimulation {
           burning++;
           const def = typeDefs[this.fuelType[i]];
 
+          // 含水够多的燃烧格先浇灭（爆炸物也来不及炸）
+          const wcfg = rules.water || {};
+          if (this.water && this.water[i] > (wcfg.extinguish != null ? wcfg.extinguish : 0.35)) {
+            cells[i] = CELL_FUEL;
+            heat[i] = 0;
+            fuel[i] = this.fuelMax[i];
+            temp[i] = Math.max(0, temp[i] * 0.4);
+            this.water[i] = Math.max(0, this.water[i] - 0.4);
+            continue;
+          }
+
           if (def.explosive) {
             heat[i] -= 1;
             temp[i] = 1;
@@ -824,10 +870,15 @@ class FireSimulation {
       }
     }
 
+    // 水场演化：降温 / 灭火 / 湿燃料 / 浇透炸药 / 汽化（必须早于温度投影，
+    // 让被水压下去的温度反映进本步的梯度与风场）
+    if (this.hasWater) this._updateWater(dt);
+
     // 主扫描完成后投影温度场（含本步新热源），下一步的 windAt 查这份快照
     this._buildGradient(dt);
 
     this._blowAsh(dt, w, h);
+    this._blowWater(dt);
 
     // 粒子推进：下落灰烬逐粒查风场，落地时定居为灰烬格
     const cs = rules.cell.size;
@@ -846,7 +897,39 @@ class FireSimulation {
         }
         return true; // 无论落到什么格子都移除粒子
       },
-      { w: bw, h: bh }
+      { w: bw, h: bh },
+      // 汽水相变：蒸汽遇冷 → 雨；雨落地 → 给该处润一层水
+      (p) => {
+        const wcfg = rules.water || {};
+        if (p.kind === "steam") {
+          const gx = (p.x / cs) | 0, gy = (p.y / cs) | 0;
+          const t = (gx >= 0 && gy >= 0 && gx < w && gy < h)
+            ? this.temp[gy * w + gx] : 0;
+          const condenseT = wcfg.condenseTemp != null ? wcfg.condenseTemp : 0.12;
+          if ((t < condenseT && p.age > 0.3) || p.age > 2.4) {
+            // 冷凝成雨：改向下落
+            p.kind = "rain";
+            p.grav = 70;
+            p.vy = 15 + this.rng() * 25;
+            p.vx *= 0.3;
+            p.life = p.maxLife = 1.6;
+            p.age = 0;
+            p.rainT = 0;
+          }
+          return false;
+        }
+        if (p.kind === "rain") {
+          p.rainT = (p.rainT || 0) + dt;
+          const gx = (p.x / cs) | 0, gy = (p.y / cs) | 0;
+          if (p.rainT > 0.8 || gy >= h - 1 || p.y >= bh) {
+            if (gx >= 0 && gy >= 0 && gx < w && gy < h) {
+              this.addWaterRadius(gx, gy, 1, 0.35);
+            }
+            return true; // 雨滴落地，移除
+          }
+        }
+        return false;
+      }
     );
 
     // 风扇开着时永远不算空闲（它持续供能）
@@ -884,6 +967,135 @@ class FireSimulation {
         // 滑翔时长随风速：风越大飘得越久，越容易出界
         glide: 1.5 + Math.min(2.5, speed * 0.18) + this.rng() * 0.8
       });
+    }
+  }
+
+  // 水场演化：降温 → 灭火/湿燃料/浇透炸药 → 高温汽化。
+  // 水的相变（汽化、冷凝成雨）与强风搬运分别由 _spawnSteam、粒子相变和 _blowWater 负责。
+  _updateWater(dt) {
+    const water = this.water;
+    if (!water) return;
+    const cells = this.cells, heat = this.heat, fuel = this.fuel, fuelMax = this.fuelMax;
+    const temp = this.temp, fuelType = this.fuelType, typeDefs = this.typeDefs;
+    const cfg = this.rules.water || {};
+    const coolK = cfg.coolFactor != null ? cfg.coolFactor : 2.0;
+    const steamTemp = cfg.steamTemp != null ? cfg.steamTemp : 0.72;
+    const igniteBlock = cfg.igniteBlock != null ? cfg.igniteBlock : 0.18;
+    const ruinExp = cfg.ruinExplosive != null ? cfg.ruinExplosive : 0.4;
+    const extinguish = cfg.extinguish != null ? cfg.extinguish : 0.35;
+    let any = false;
+
+    for (let i = 0; i < water.length; i++) {
+      let wv = water[i];
+      if (wv <= 0.001) continue;
+      any = true;
+      const s = cells[i];
+
+      // 1) 降温：有水的格子温度按含水量衰减（水的高热容）
+      if (temp[i] > 0) temp[i] *= Math.max(0, 1 - coolK * wv * dt);
+
+      // 2) 灭火：燃烧格含水够多，直接被浇灭回未燃燃料
+      if (s === CELL_BURNING) {
+        if (wv > extinguish) {
+          cells[i] = CELL_FUEL;
+          heat[i] = 0;
+          fuel[i] = fuelMax[i];
+          temp[i] *= 0.4;
+          water[i] = Math.max(0, wv - 0.4);
+        }
+        continue;
+      }
+
+      // 3) 湿预热格退火：含水够就点不起来，退回未燃燃料
+      if (s === CELL_PREHEAT) {
+        if (wv > igniteBlock) {
+          cells[i] = CELL_FUEL;
+          heat[i] = 0;
+          water[i] = Math.max(0, wv - 0.2);
+        }
+        continue;
+      }
+
+      // 4) 浇透炸药：火药被水废掉，直接抹成空地（这个地区炸不了了）
+      if (s === CELL_FUEL) {
+        const def = typeDefs[fuelType[i]];
+        if (def && def.explosive && wv > ruinExp) {
+          cells[i] = CELL_EMPTY;
+          continue;
+        }
+      }
+
+      // 5) 高温汽化：水吸热变蒸汽（带走上限潜热），升空后由粒子系统追踪冷凝
+      if (temp[i] > steamTemp && wv > 0.05) {
+        water[i] = Math.max(0, wv - Math.min(wv, 0.14 * (1 + (temp[i] - steamTemp))));
+        temp[i] = Math.max(0, temp[i] - 0.12);
+        this._spawnSteam(i);
+      }
+    }
+    this.hasWater = any;
+  }
+
+  // 在格 i 处生成一颗蒸汽粒子（上升，遇冷由粒子相变转成雨）
+  _spawnSteam(i) {
+    const cs = this.rules.cell.size;
+    const x = i % this.width, y = (i / this.width) | 0;
+    this.particles.spawn({
+      x: (x + this.rng()) * cs,
+      y: (y + this.rng()) * cs,
+      vx: (this.rng() - 0.5) * 12,
+      vy: -16 - this.rng() * 14,
+      grav: -26, drag: 0.5, windK: 1.5,
+      life: 4, maxLife: 4,
+      kind: "steam",
+      color: null,
+      size: 3,
+      phase: "steam"
+    });
+  }
+
+  // 强风搬水：合成风速超过阈值时把水往风向的下游格子挪一点。
+  // 用增量缓冲，避免就地搬水顺着风向无限传递（一步之内跨很多格）。
+  _blowWater(dt) {
+    if (!this.hasWater || !this.water) return;
+    const cfg = this.rules.water || {};
+    const threshold = cfg.blowSpeed != null ? cfg.blowSpeed : 16;
+    if (threshold <= 0) return;
+    const w = this.width, h = this.height;
+    const cs = this.rules.cell.size;
+    const water = this.water;
+    if (!this._waterDelta || this._waterDelta.length !== water.length) {
+      this._waterDelta = new Float32Array(water.length);
+    }
+    const delta = this._waterDelta;
+    delta.fill(0);
+    let moved = false;
+    for (let i = 0; i < water.length; i++) {
+      const wv = water[i];
+      if (wv <= 0.05) continue;
+      const x = i % w, y = (i / w) | 0;
+      const wind = this.windAt(x * cs, y * cs);
+      const speed = Math.sqrt(wind[0] * wind[0] + wind[1] * wind[1]);
+      if (speed < threshold) continue;
+      // 分量太小的轴不算方向（避免 cos(90°) 的 1e-15 噪声被 Math.sign 放大成 -1，
+      // 把本该横向搬的水斜着搬走）
+      const eps = speed * 0.1;
+      const dx = Math.abs(wind[0]) > eps ? Math.sign(wind[0]) : 0;
+      const dy = Math.abs(wind[1]) > eps ? Math.sign(wind[1]) : 0;
+      if (!dx && !dy) continue;
+      const nx = Math.max(0, Math.min(w - 1, x + dx));
+      const ny = Math.max(0, Math.min(h - 1, y + dy));
+      const ni = ny * w + nx;
+      if (ni === i) continue;
+      const move = wv * 0.4;
+      delta[i] -= move;
+      delta[ni] += move;
+      moved = true;
+    }
+    if (moved) {
+      for (let i = 0; i < water.length; i++) {
+        if (delta[i] === 0) continue;
+        water[i] = Math.max(0, Math.min(1, water[i] + delta[i]));
+      }
     }
   }
 
@@ -944,6 +1156,8 @@ class FireSimulation {
     this.forEachInDisk(cx, cy, R, i => {
       const s = cells[i];
       if (s === CELL_BURNING || s === CELL_ASH || s === CELL_EMPTY) return;
+      // 被水浇透的格子（含炸药）不会响应冲击波点火
+      if (this.water && this.water[i] > ((this.rules.water && this.rules.water.igniteBlock) || 0.18)) return;
       const x = i % this.width, y = (i / this.width) | 0;
       const dist = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
       temp[i] = Math.max(temp[i], 1 - dist / R);
@@ -1026,6 +1240,8 @@ class FireSimulation {
         if (nx < 0 || ny < 0 || nx >= this.width || ny >= this.height) continue;
         const ni = ny * this.width + nx;
         if (cells[ni] !== CELL_FUEL) continue;
+        // 湿燃料不会被点着（水是一道天然防火带）
+        if (this.water && this.water[ni] > ((this.rules.water && this.rules.water.igniteBlock) || 0.18)) continue;
 
         const len = Math.sqrt(dx * dx + dy * dy);
         const align = (dx * windX + dy * windY) / len;

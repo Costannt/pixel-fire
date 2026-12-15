@@ -18,6 +18,11 @@ vm.runInContext(`
   // 画布上放满全部 6 种燃料各一行，渲染不得抛错
   for (let t = 0; t < sim.typeKeys.length; t++) sim.brush(10, 10 + t * 5, 2, t);
   renderer.render(sim);
+  // 水场与蒸汽/雨粒子也应正常渲染
+  sim.paintWater(30, 30, 4, "circle");
+  sim.particles.spawn({ x: 100, y: 100, vx: 0, vy: -10, grav: -26, drag: 0.5, windK: 1.5, life: 4, maxLife: 4, kind: "steam", size: 3, phase: "steam" });
+  sim.particles.spawn({ x: 120, y: 120, vx: 0, vy: 10, grav: 70, drag: 0.5, windK: 1.5, life: 2, maxLife: 2, kind: "rain", size: 2 });
+  renderer.render(sim);
   const counts = {};
   for (let i = 0; i < sim.fuelType.length; i++) {
     if (sim.cells[i] === 0) counts[sim.fuelType[i]] = (counts[sim.fuelType[i]] || 0) + 1;

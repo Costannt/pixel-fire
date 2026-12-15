@@ -72,9 +72,30 @@ class FireRenderer {
       }
     }
 
+    if (sim.water && sim.hasWater) this.renderWater(sim);
     if (this.showTemp) this.renderTemp(sim);
     if (this.showWind) this.renderWind(sim);
     this.renderParticles(sim);
+  }
+
+  // 水：半透明蓝覆盖。含水量越高越不透明，深水带一点高光点。
+  renderWater(sim) {
+    const water = sim.water;
+    if (!water) return;
+    const ctx = this.ctx, cs = this.cellSize;
+    for (let y = 0; y < sim.height; y++) {
+      for (let x = 0; x < sim.width; x++) {
+        const w = water[y * sim.width + x];
+        if (w < 0.05) continue;
+        const a = Math.min(0.82, 0.28 + w * 0.5);
+        ctx.fillStyle = "rgba(64,148,232," + a.toFixed(2) + ")";
+        ctx.fillRect(x * cs, y * cs, cs, cs);
+        if (w > 0.7) {
+          ctx.fillStyle = "rgba(170,215,250,0.55)";
+          ctx.fillRect(x * cs + 1, y * cs + 1, Math.max(1, cs - 2), 1);
+        }
+      }
+    }
   }
 
   // 风扇范围：虚线轮廓（形状跟随笔刷），随光标移动
@@ -156,6 +177,12 @@ class FireRenderer {
       } else if (p.kind === "falling_ash") {
         // 下落灰烬不随寿命淡出，保持实体感
         ctx.fillStyle = "rgba(120,115,110,0.9)";
+      } else if (p.kind === "steam") {
+        // 蒸汽：偏白的半透明，随寿命淡出
+        ctx.fillStyle = "rgba(225,238,246," + (alpha * 0.55).toFixed(3) + ")";
+      } else if (p.kind === "rain") {
+        // 雨滴：淡蓝
+        ctx.fillStyle = "rgba(120,180,240," + (0.5 + alpha * 0.4).toFixed(3) + ")";
       } else {
         ctx.fillStyle = rgba(p.color, alpha);
       }

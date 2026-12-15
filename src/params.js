@@ -20,6 +20,16 @@ const DEFAULT_RULES = {
     fireWind: 0.5,     // 温度梯度产生风的强度
     ashBlow: 8         // 合成风速超过此值开始吹走灰烬
   },
+  water: {
+    paintAmount: 0.7,     // 每次笔刷往格子里加多少水（0~1 饱和度）
+    coolFactor: 2.0,      // 降温强度（每秒按含水量衰减温度的比例）
+    steamTemp: 0.72,      // 温度超过此值水开始汽化
+    condenseTemp: 0.12,   // 蒸汽所在处温度低于此值冷凝成雨
+    igniteBlock: 0.18,    // 含水超过此值点不着（湿燃料）
+    ruinExplosive: 0.4,   // 炸药含水超过此值被浇透报废
+    extinguish: 0.35,     // 燃烧格含水超过此值被浇灭
+    blowSpeed: 16         // 合成风速超过此值水被吹走（水比灰烬重，阈值更高）
+  },
   slope: { influence: 0.0 },
   fuelTypes: {
     grass:     { name: "干燥草地", fuelValue: 40,  burnRate: 4,  ignitionDelay: 4 },

@@ -80,6 +80,37 @@ async function init() {
   });
   mainRuntime.gustScale = 1;
 
+  // ---- 温度显示粒度：滑块与整数输入双向同步 ----
+  const tempGran = document.getElementById("tempGran");
+  const tempGranInput = document.getElementById("tempGranInput");
+  const setTempGran = (v) => {
+    const g = Math.min(16, Math.max(1, Math.round(Number(v) || 1)));
+    tempGran.value = g;
+    tempGranInput.value = g;
+    renderer.tempGranularity = g;
+  };
+  tempGran.addEventListener("input", () => setTempGran(tempGran.value));
+  tempGranInput.addEventListener("change", () => setTempGran(tempGranInput.value));
+  setTempGran(1);
+
+  // ---- 吹灰阈值：滑块与输入双向同步，直接改运行中的规则 ----
+  const ashBlow = document.getElementById("ashBlow");
+  const ashBlowInput = document.getElementById("ashBlowInput");
+  const setAshBlow = (v) => {
+    const a = Math.min(30, Math.max(0, Number(v) || 0));
+    ashBlow.value = a;
+    ashBlowInput.value = a;
+    sim.rules.wind.ashBlow = a;
+  };
+  ashBlow.addEventListener("input", () => setAshBlow(ashBlow.value));
+  ashBlowInput.addEventListener("change", () => setAshBlow(ashBlowInput.value));
+  setAshBlow(rules.wind.ashBlow);
+
+  // ---- 开关 ----
+  // 关仪表盘前的基础风，重开时恢复（声明须在 windFuncFn 之前以便闭包共用）
+  let dialSavedSpeed = mainRuntime.windSpeed;
+  let dialSavedDir = mainRuntime.windDirDeg;
+
   // ---- 风向函数编辑器 ----
   // 用户输入 f(t) 表达式（t 为秒），编译后风向 = f(模拟时间) mod 360
   // 白名单函数：sin cos tan abs sqrt exp log pow floor ceil round min max
@@ -116,7 +147,23 @@ async function init() {
     renderer.showTemp = e.target.checked;
   });
   document.getElementById("showDial").addEventListener("change", e => {
-    document.getElementById("windControls").style.display = e.target.checked ? "" : "none";
+    const on = e.target.checked;
+    document.getElementById("windControls").style.display = on ? "" : "none";
+    // 仪表盘关闭时归零基础风（保留火风/爆炸气流/随机气流），重开时恢复原值
+    if (!on) {
+      dialSavedSpeed = mainRuntime.windSpeed;
+      dialSavedDir = mainRuntime.windDirDeg;
+      mainRuntime.windSpeed = 0;
+      speedInput.value = 0;
+      if (windFuncFn) { windFuncFn = null; windFuncInput.value = ""; windFuncHint.textContent = "仪表盘已关闭，风向函数已清除"; }
+    } else {
+      mainRuntime.windSpeed = dialSavedSpeed;
+      mainRuntime.windDirDeg = dialSavedDir;
+      speedInput.value = Math.round(mainRuntime.windSpeed);
+      dirInput.value = Math.round(mainRuntime.windDirDeg);
+      dial.set(mainRuntime.windSpeed, mainRuntime.windDirDeg);
+    }
+    syncLabels();
   });
   document.getElementById("showRandomGust").addEventListener("change", e => {
     sim.enableRandomGust = e.target.checked;

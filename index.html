@@ -35,6 +35,12 @@
       <label class="row">随机气流强度 <input type="range" id="gustScale" min="0" max="10" step="0.1" value="1">
         <span id="gustScaleLabel">1</span></label>
 
+      <label class="row">温度粒度 <input type="range" id="tempGran" min="1" max="16" step="1" value="1">
+        <input type="number" id="tempGranInput" min="1" max="16" step="1" value="1" style="width:56px"></label>
+
+      <label class="row">吹灰阈值 <input type="range" id="ashBlow" min="0" max="30" step="0.5" value="8">
+        <input type="number" id="ashBlowInput" min="0" max="30" step="0.5" value="8" style="width:56px"></label>
+
       <label class="row">风向函数 <input type="text" id="windFunc" placeholder="如 90+45*sin(t/3)" value="">
         <button id="windFuncApply" title="应用函数">→</button></label>
       <span id="windFuncHint" class="hint">t=秒。支持 sin cos tan abs sqrt exp log pow 及四则运算</span>

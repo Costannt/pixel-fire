@@ -8,6 +8,7 @@ class FireRenderer {
     this.fireRGB = [255, 223, 61];
     this.showWind = false;    // 风场显示开关
     this.showTemp = false;    // 温度场显示开关
+    this.tempGranularity = 1; // 温度显示粒度（格/块）
   }
 
   setFireStyle(rgb) {
@@ -94,6 +95,7 @@ class FireRenderer {
   }
 
   // 温度覆盖：蓝(冷) -> 青 -> 黄 -> 红(热) 四段色带，对比艳丽
+  // tempGranularity：显示粒度（每块边长占的格子数），1 = 逐格，越大越粗
   renderTemp(sim) {
     const ctx = this.ctx, cs = this.cellSize;
     const temp = sim.temp;
@@ -120,15 +122,22 @@ class FireRenderer {
       }
     }
     const lut = this._tempLut;
-    for (let i = 0; i < temp.length; i++) {
-      const t = temp[i];
-      if (t < 0.03) continue;
-      const e = lut[Math.min(31, (Math.min(1, t) * 31) | 0)];
-      // 低温半透明蓝，高温不透明红
-      const a = 0.45 + Math.min(1, t) * 0.45;
-      ctx.fillStyle = "rgba(" + e.r + "," + e.g + "," + e.b + "," + a.toFixed(2) + ")";
-      const x = (i % sim.width) * cs, y = ((i / sim.width) | 0) * cs;
-      ctx.fillRect(x, y, cs, cs);
+    const g = Math.max(1, this.tempGranularity | 0);
+    for (let y = 0; y < sim.height; y += g) {
+      for (let x = 0; x < sim.width; x += g) {
+        // 按块取中心格温度；粒度 1 时就是逐格
+        const cx = Math.min(sim.width - 1, x + ((g - 1) >> 1));
+        const cy = Math.min(sim.height - 1, y + ((g - 1) >> 1));
+        const t = temp[cy * sim.width + cx];
+        if (t < 0.03) continue;
+        const e = lut[Math.min(31, (Math.min(1, t) * 31) | 0)];
+        // 低温半透明蓝，高温不透明红
+        const a = 0.45 + Math.min(1, t) * 0.45;
+        ctx.fillStyle = "rgba(" + e.r + "," + e.g + "," + e.b + "," + a.toFixed(2) + ")";
+        // 像素尺寸随粒度放大（留 1px 缝隙便于分辨块结构）
+        const px = Math.max(1, g * cs - (g > 1 ? 1 : 0));
+        ctx.fillRect(x * cs, y * cs, px, px);
+      }
     }
   }
 

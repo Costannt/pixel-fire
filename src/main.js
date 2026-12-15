@@ -11,6 +11,15 @@ let mainRuntime = {
   fireWindScale: 1  // 火风强度倍率
 };
 
+// 工具注册表：工具栏按钮由它生成，新增工具只需要在这里加一项
+const TOOLS = [
+  { key: "ignite", label: "点火" },
+  { key: "brush", label: "笔刷" },
+  { key: "erase", label: "橡皮擦" },
+  { key: "extinguish", label: "灭火器" },
+  { key: "fan", label: "风扇" }
+];
+
 // 工具状态
 const tool = {
   mode: "ignite",
@@ -18,6 +27,17 @@ const tool = {
   brushShape: "circle", // 笔刷形状：circle/square/diamond/triangle/invTriangle/cross/star/ring
   size: 3
 };
+
+// 风扇状态：范围跟随光标，形状与半径沿用当前笔刷
+const fan = {
+  on: false,
+  cx: 0, cy: 0,
+  speed: 8,
+  mode: "out"
+};
+
+// 交给模拟器的风扇规格（复用对象，避免每帧产生垃圾）
+const fanSpec = { cx: 0, cy: 0, r: 3, shape: "circle", speed: 8, mode: "out" };
 
 async function init() {
   const rules = await loadRules();
@@ -170,14 +190,36 @@ async function init() {
     sim.enableRandomGust = e.target.checked;
   });
 
-  // ---- 工具栏 ----
-  document.querySelectorAll("[data-tool]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      tool.mode = btn.dataset.tool;
-      document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("active", b === btn));
-    });
+  // ---- 工具栏（由 TOOLS 注册表生成，统一管理所有工具）----
+  const toolBar = document.getElementById("toolBar");
+  const fanControls = document.getElementById("fanControls");
+  const toolButtons = {};
+  TOOLS.forEach(def => {
+    const btn = document.createElement("button");
+    btn.textContent = def.label;
+    btn.dataset.tool = def.key;
+    btn.addEventListener("click", () => selectTool(def.key));
+    toolBar.appendChild(btn);
+    toolButtons[def.key] = btn;
   });
-  document.querySelector('[data-tool="ignite"]').classList.add("active");
+  function selectTool(key) {
+    tool.mode = key;
+    if (key !== "fan") fan.on = false;
+    fanControls.style.display = key === "fan" ? "" : "none";
+    Object.keys(toolButtons).forEach(k => toolButtons[k].classList.toggle("active", k === key));
+  }
+  selectTool("ignite");
+
+  // ---- 风扇参数 ----
+  const fanSpeed = document.getElementById("fanSpeed");
+  fanSpeed.addEventListener("input", () => {
+    fan.speed = Number(fanSpeed.value);
+    document.getElementById("fanSpeedLabel").textContent = fan.speed;
+  });
+  fan.speed = Number(fanSpeed.value);
+  const fanMode = document.getElementById("fanMode");
+  fan.mode = fanMode.value;
+  fanMode.addEventListener("change", () => { fan.mode = fanMode.value; });
 
   const brushType = document.getElementById("brushType");
   sim.typeKeys.forEach((key, idx) => {
@@ -257,17 +299,29 @@ async function init() {
     } else if (tool.mode === "extinguish") {
       sim.extinguish(x, y, tool.size, tool.brushShape);
     }
+    // 风扇不落笔，只在主循环里把位置交给模拟器
+  };
+
+  // 记录光标所在的格坐标，风扇范围跟着它走
+  const trackCursor = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    fan.cx = Math.floor((e.clientX - rect.left) / cs);
+    fan.cy = Math.floor((e.clientY - rect.top) / cs);
+    if (tool.mode === "fan") fan.on = true;
   };
 
   canvas.addEventListener("pointerdown", (e) => {
     painting = true;
     canvas.setPointerCapture(e.pointerId);
+    trackCursor(e);
     applyTool(e);
   });
   canvas.addEventListener("pointermove", (e) => {
-    if (painting && tool.mode !== "ignite") applyTool(e);
+    trackCursor(e);
+    if (painting && tool.mode !== "ignite" && tool.mode !== "fan") applyTool(e);
   });
   canvas.addEventListener("pointerup", () => { painting = false; });
+  canvas.addEventListener("pointerleave", () => { fan.on = false; });
 
   // ---- 主循环 ----
   // 无条件步进：无火时温度冷却、灰烬飘动、随机气流仍持续演化
@@ -287,6 +341,20 @@ async function init() {
       }
     }
 
+    // 风扇：步进前把规格交给模拟器（作为流体场的动量源），
+    // 渲染时再在画布上补一圈虚线范围
+    if (tool.mode === "fan" && fan.on && fan.speed > 0 && tool.size > 0) {
+      fanSpec.cx = fan.cx;
+      fanSpec.cy = fan.cy;
+      fanSpec.r = tool.size;
+      fanSpec.shape = tool.brushShape;
+      fanSpec.speed = fan.speed;
+      fanSpec.mode = fan.mode;
+      sim.fan = fanSpec;
+    } else {
+      sim.fan = null;
+    }
+
     acc += dt;
     const step = 1 / rules.sim.ticksPerSecond;
     while (acc >= step) {
@@ -294,6 +362,7 @@ async function init() {
       sim.step(step, mainRuntime);
     }
     renderer.render(sim);
+    if (sim.fan) renderer.renderFan(sim.fan);
 
     fpsFrames++; fpsTime += dt;
     if (fpsTime >= 500) {

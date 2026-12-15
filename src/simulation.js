@@ -84,7 +84,9 @@ class FireSimulation {
   // 爆炸只在爆心向 p 注入一个脉冲，之后波以声速 c 自行向外传播、
   // 叠加、被几何扩散和阻尼削弱——没有任何半径/寿命/前锋参数
   _initFlow() {
-    const step = 4; // 流体块 = 4 格（16px），保证声速 CFL 稳定
+    // 流体块 = 4 格（16px）。再细一档（8px）波更清晰，
+    // 但 100×100 网格单步要 15ms，撑不住 20fps，只能取这个折中
+    const step = 4;
     const gw = Math.ceil(this.width / step), gh = Math.ceil(this.height / step);
     this.flowStep = step;
     this.flowGw = gw;
@@ -92,13 +94,16 @@ class FireSimulation {
     this.flowDx = step * this.rules.cell.size;
     // 声速 px/s。显式格式稳定性要求 c·dt/dx ≤ 0.5（不是 1），
     // 所以每步再拆 flowSub 个子步：dt=0.05、dx=16 时
-    // c·(dt/2)/dx = 0.36，留足余量
+    // c·(dt/2)/dx = 230*0.025/16 = 0.36，留足余量
     this.flowC = 230;
     this.flowSub = 2;
+    // 风扇松弛时间：越小越"硬"，越接近设定风速；太小会跟声压打架
+    this.fanTau = 0.01;
     this.flowP = new Float32Array(gw * gh);           // 块心压力
     this.flowU = new Float32Array((gw + 1) * gh);     // x 面速度
     this.flowV = new Float32Array(gw * (gh + 1));     // y 面速度
     this.flowPeak = 0;
+    this.fan = null;   // 风扇源：{cx, cy, r, shape, speed, mode}
   }
 
   // 爆炸注入：向爆心附近几个块加压力脉冲（平滑高斯形，避免锯齿）
@@ -129,7 +134,7 @@ class FireSimulation {
   // 声学步进：连续性 → 动量 → 阻尼（时间可逆的波传播 + 单调耗散）
   _updateFlow(fullDt) {
     // 场已静默时整段跳过，无爆炸的普通火情不付这份开销
-    if (!this._flowDirty && this.flowPeak < 0.05) {
+    if (!this._flowDirty && !this.fan && this.flowPeak < 0.05) {
       if (!this._flowIdle) {
         this.flowP.fill(0);
         this.flowU.fill(0);
@@ -223,6 +228,100 @@ class FireSimulation {
       const rowDamp = (by === 0 || by === gh) ? edge : 1;
       for (let bx = 0; bx < gw; bx++) v[by * vw + bx] *= rowDamp;
     }
+
+    // 4) 风扇动量源：放在阻尼之后，风扇才能持续顶住耗散
+    this._applyFan(dt);
+  }
+
+  // 风扇：把设定风速当动量源注入流体场，与声学场联合演化。
+  // 目标速度按形状掩码 + 方向模式在格坐标里算，写到交错网格的面上。
+  _applyFan(dt) {
+    const f = this.fan;
+    if (!f || !(f.speed > 0) || !(f.r > 0)) return;
+    const cs = this.rules.cell.size;
+    const dx = this.flowDx;
+    const gw = this.flowGw, gh = this.flowGh;
+    const uw = gw + 1, vw = gw;
+    const u = this.flowU, v = this.flowV;
+    // 风扇中心/半径换算到块坐标（连续值）
+    const cxb = (f.cx + 0.5) * cs / dx;
+    const cyb = (f.cy + 0.5) * cs / dx;
+    const rb = f.r * cs / dx;
+    const fcx = f.cx + 0.5, fcy = f.cy + 0.5; // 格坐标中心
+    const rr = Math.max(1e-4, f.r);
+    const rInt = Math.round(rr);
+    const k = 1 - Math.exp(-dt / (this.fanTau || 0.10)); // 把局部气流拉到目标速度的快慢
+    const mode = f.mode || "out";
+    // 复用的小数组，避免每次分配
+    const tv = this._fanTmp || (this._fanTmp = [0, 0]);
+
+    // 计算格坐标 (pxCell,pyCell) 处的目标风速（格/秒），返回是否在风扇内
+    const target = (pxCell, pyCell) => {
+      const ddx = pxCell - fcx, ddy = pyCell - fcy;
+      const dist = Math.sqrt(ddx * ddx + ddy * ddy);
+      // 范围完全交给 _shapeTest：圆形自己判半径，方形/十字要能吃到边角，
+      // 所以这里不能再按半径先砍一刀
+      if (!this._shapeTest(f.shape || "circle", Math.round(ddx), Math.round(ddy), rInt)) return false;
+      if (mode === "in") {
+        if (dist < 1e-6) { tv[0] = 0; tv[1] = 0; return true; }
+        tv[0] = (-ddx / dist) * f.speed;
+        tv[1] = (-ddy / dist) * f.speed;
+      } else if (mode === "cw") {
+        const s = f.speed * Math.min(1, dist / rr); // 越靠外越快，封顶设定风速
+        const d = dist || 1;
+        tv[0] = (-ddy / d) * s;
+        tv[1] = (ddx / d) * s;
+      } else if (mode === "ccw") {
+        const s = f.speed * Math.min(1, dist / rr);
+        const d = dist || 1;
+        tv[0] = (ddy / d) * s;
+        tv[1] = (-ddx / d) * s;
+      } else { // out
+        if (dist < 1e-6) { tv[0] = 0; tv[1] = 0; return true; }
+        tv[0] = (ddx / dist) * f.speed;
+        tv[1] = (ddy / dist) * f.speed;
+      }
+      return true;
+    };
+
+    const ux0 = Math.max(0, Math.floor(cxb - rb)), ux1 = Math.min(gw, Math.ceil(cxb + rb));
+    const uy0 = Math.max(0, Math.floor(cyb - rb)), uy1 = Math.min(gh - 1, Math.ceil(cyb + rb));
+
+    // 风扇区域内把声压泄掉：风扇是恒速源，不该在区域内憋出高压再向外辐射，
+    // 否则风会糊到虚线范围以外，形状也就看不出来了
+    const pc = this.flowP;
+    for (let by = Math.max(0, Math.floor(cyb - rb)); by <= uy1; by++) {
+      const pyCell = ((by + 0.5) * dx) / cs;
+      for (let bx = Math.max(0, Math.floor(cxb - rb)); bx <= Math.min(gw - 1, Math.ceil(cxb + rb)); bx++) {
+        const pxCell = ((bx + 0.5) * dx) / cs;
+        if (!target(pxCell, pyCell)) continue;
+        pc[by * gw + bx] *= 0.15;
+      }
+    }
+    for (let by = uy0; by <= uy1; by++) {
+      const pyCell = ((by + 0.5) * dx) / cs;
+      for (let bx = ux0; bx <= ux1; bx++) {
+        const pxCell = (bx * dx) / cs;
+        if (!target(pxCell, pyCell)) continue;
+        const idx = by * uw + bx;
+        u[idx] += (tv[0] * cs - u[idx]) * k;
+      }
+    }
+
+    const vx0 = Math.max(0, Math.floor(cxb - rb)), vx1 = Math.min(gw - 1, Math.ceil(cxb + rb));
+    const vy0 = Math.max(0, Math.floor(cyb - rb)), vy1 = Math.min(gh, Math.ceil(cyb + rb));
+    for (let by = vy0; by <= vy1; by++) {
+      const pyCell = (by * dx) / cs;
+      for (let bx = vx0; bx <= vx1; bx++) {
+        const pxCell = ((bx + 0.5) * dx) / cs;
+        if (!target(pxCell, pyCell)) continue;
+        const idx = by * vw + bx;
+        v[idx] += (tv[1] * cs - v[idx]) * k;
+      }
+    }
+
+    this._flowDirty = true;
+    this._flowIdle = false;
   }
 
   fillAll(typeIndex) {
@@ -442,7 +541,7 @@ class FireSimulation {
 
     // 爆炸气流：从声学求解器的交错网格上双线性取样
     // u 在块左界的面上（x=ux*dx，y 方向落在块心），v 同理转置
-    if (this.flowPeak > 0.5) {
+    if (this.flowPeak > 0.5 || this.fan) {
       const dx = this.flowDx;
       const gw = this.flowGw, gh = this.flowGh;
       const inv = 1 / rules.cell.size; // px/s -> 格/秒
@@ -750,8 +849,9 @@ class FireSimulation {
       { w: bw, h: bh }
     );
 
+    // 风扇开着时永远不算空闲（它持续供能）
     const idle = burning === 0 && preheat === 0 && this.flowPeak < 0.3
-      && this.particles.list.length === 0;
+      && !this.fan && this.particles.list.length === 0;
     return { burning, preheat, ash: ashCount, idle };
   }
 

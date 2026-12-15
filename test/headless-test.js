@@ -177,5 +177,76 @@ vm.runInContext(`
     console.log("笔刷形状: " + shapes.map(s => s + "=" + area[s]).join(" ") + " PASS");
   }
 
+  // 11. 风扇：四种方向模式 + 形状约束 + 与流体场共存不炸
+  {
+    const pf = { windSpeed: 0, windDirDeg: 0, fireWindScale: 0, gustScale: 1 };
+    const csz = rules.cell.size;
+    const SPEED = 8, RAD = 10;
+    function fanSim(mode, shape) {
+      const s2 = new FireSimulation(rules, 4242);
+      s2.clearAll();
+      s2.fan = { cx: 100, cy: 100, r: RAD, shape: shape || "circle", speed: SPEED, mode: mode };
+      for (let k = 0; k < 80; k++) s2.step(dt, pf);
+      return s2;
+    }
+    const sample = (s2, dx, dy) => {
+      const w = s2.windAt((100.5 + dx) * csz, (100.5 + dy) * csz);
+      return { v: Math.hypot(w[0], w[1]), x: w[0], y: w[1] };
+    };
+    const dirs = [[8, 0], [-8, 0], [0, 8], [0, -8]];
+
+    // 向外吹：风速接近设定值，方向径向朝外
+    const sOut = fanSim("out");
+    for (const [dx, dy] of dirs) {
+      const q = sample(sOut, dx, dy);
+      if (q.v < SPEED * 0.6) throw new Error("风扇向外吹过弱: " + q.v.toFixed(2));
+      // 径向外向：速度与径向同号
+      if (q.x * dx + q.y * dy <= 0) throw new Error("风扇向外吹方向错误");
+    }
+    // 向中间吸：方向反号
+    const sIn = fanSim("in");
+    for (const [dx, dy] of dirs) {
+      const q = sample(sIn, dx, dy);
+      if (q.x * dx + q.y * dy >= 0) throw new Error("风扇向中间吸方向错误");
+    }
+    // 顺时针：切向、且越靠外越快、不超过设定风速
+    const sCw = fanSim("cw");
+    const near = sample(sCw, 4, 0), far = sample(sCw, 8, 0);
+    // 东侧(4,0)(8,0) 的切向应为 +y（屏幕坐标 y 向下即顺时针）
+    if (Math.abs(near.y) <= Math.abs(near.x)) throw new Error("顺时针不是切向");
+    if (near.y <= 0) throw new Error("顺时针方向反了");
+    if (!(far.v > near.v)) throw new Error("顺时针风速未随半径增大");
+    if (far.v > SPEED * 1.08) throw new Error("顺时针风速超过设定上限");
+    // 逆时针与顺时针方向相反
+    const sCcw = fanSim("ccw");
+    const q1 = sample(sCw, 8, 0), q2 = sample(sCcw, 8, 0);
+    if (q1.y * q2.y >= 0) throw new Error("逆时针未与顺时针反向");
+
+    // 形状约束：方形风扇的四角应有风，圆形同点应明显更弱
+    const circCorner = sample(fanSim("out", "circle"), 9, -9).v;
+    const sqCorner = sample(fanSim("out", "square"), 9, -9).v;
+    if (!(sqCorner > circCorner * 1.15)) {
+      throw new Error("风扇形状未生效: 圆形角=" + circCorner.toFixed(2) + " 方形角=" + sqCorner.toFixed(2));
+    }
+
+    // 与流体场共存：爆炸 + 风扇连跑 200 步不得发散
+    const sMix = new FireSimulation(rules, 99);
+    sMix.clearAll();
+    sMix.brush(100, 100, 0, 5);
+    sMix.ignite(100, 100);
+    sMix.fan = { cx: 130, cy: 100, r: 12, shape: "cross", speed: 12, mode: "ccw" };
+    for (let k = 0; k < 200; k++) {
+      sMix.step(dt, pf);
+      if (!isFinite(sMix.flowPeak)) throw new Error("风扇+爆炸发散");
+    }
+    // 风扇开着时不算空闲
+    const sIdle = new FireSimulation(rules, 5);
+    sIdle.clearAll();
+    sIdle.fan = { cx: 100, cy: 100, r: 8, shape: "circle", speed: 6, mode: "out" };
+    const st = sIdle.step(dt, pf);
+    if (st.idle) throw new Error("风扇开着不应判定为空闲");
+    console.log("风扇: 四模式方向/幅值/形状/稳定性 PASS");
+  }
+
   console.log('ALL PASS');
 `, ctx);

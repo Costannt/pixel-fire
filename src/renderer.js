@@ -77,6 +77,75 @@ class FireRenderer {
     this.renderParticles(sim);
   }
 
+  // 风扇范围：虚线轮廓（形状跟随笔刷），随光标移动
+  renderFan(fan) {
+    if (!fan) return;
+    const ctx = this.ctx, cs = this.cellSize;
+    const cx = (fan.cx + 0.5) * cs, cy = (fan.cy + 0.5) * cs;
+    const rPx = fan.r * cs;
+    if (!(rPx > 0)) return;
+    const shape = fan.shape || "circle";
+
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "rgba(130,215,255,0.95)";
+    ctx.beginPath();
+    if (shape === "circle") {
+      ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+    } else if (shape === "ring") {
+      ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+      ctx.moveTo(cx + rPx * 0.6, cy);
+      ctx.arc(cx, cy, rPx * 0.6, 0, Math.PI * 2, true);
+    } else {
+      const pts = this._shapeOutline(shape, rPx, cs);
+      if (pts && pts.length) {
+        ctx.moveTo(cx + pts[0][0], cy + pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(cx + pts[i][0], cy + pts[i][1]);
+        ctx.closePath();
+      }
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // 中心点，方便看清风扇锚在哪
+    ctx.fillStyle = "rgba(130,215,255,0.95)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 形状轮廓顶点（相对中心，像素）。与 simulation._shapeTest 保持一致
+  _shapeOutline(shape, r, cs) {
+    const w = Math.max(cs, Math.round((r / cs) / 3) * cs); // 十字臂半宽
+    switch (shape) {
+      case "square":
+        return [[-r, -r], [r, -r], [r, r], [-r, r]];
+      case "diamond":
+        return [[0, -r], [r, 0], [0, r], [-r, 0]];
+      case "triangle":
+        return [[0, -r], [r, r], [-r, r]];
+      case "invTriangle":
+        return [[-r, -r], [r, -r], [0, r]];
+      case "cross":
+        return [
+          [w, -r], [w, -w], [r, -w], [r, w], [w, w], [w, r],
+          [-w, r], [-w, w], [-r, w], [-r, -w], [-w, -w], [-w, -r]
+        ];
+      case "star": {
+        const pts = [];
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          const rr = i % 2 === 0 ? r : r * 0.42;
+          pts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+        }
+        return pts;
+      }
+      default:
+        return null;
+    }
+  }
+
   // 粒子渲染
   renderParticles(sim) {
     const ctx = this.ctx;

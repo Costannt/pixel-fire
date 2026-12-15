@@ -45,11 +45,17 @@
         <button id="windFuncApply" title="应用函数">→</button></label>
       <span id="windFuncHint" class="hint">t=秒。支持 sin cos tan abs sqrt exp log pow 及四则运算</span>
 
-      <div class="tools">
-        <button data-tool="ignite">点火</button>
-        <button data-tool="brush">笔刷</button>
-        <button data-tool="erase">橡皮擦</button>
-        <button data-tool="extinguish">灭火器</button>
+      <div class="tools" id="toolBar"></div>
+
+      <div id="fanControls" style="display:none">
+        <label class="row">风扇风速 <input type="range" id="fanSpeed" min="0" max="20" step="0.5" value="8">
+          <span id="fanSpeedLabel">8</span></label>
+        <label class="row">风扇模式 <select id="fanMode">
+          <option value="out">从中间向四周吹</option>
+          <option value="in">从四周向中间吸</option>
+          <option value="cw">沿各边顺时针</option>
+          <option value="ccw">沿各边逆时针</option>
+        </select></label>
       </div>
 
       <label class="row">笔刷材料 <select id="brushType"></select></label>

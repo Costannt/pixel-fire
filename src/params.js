@@ -30,6 +30,9 @@ const DEFAULT_RULES = {
     extinguish: 0.35,     // 燃烧格含水超过此值被浇灭
     blowSpeed: 16         // 合成风速超过此值水被吹走（水比灰烬重，阈值更高）
   },
+  temp: {
+    blockCells: 4         // 温度求解网格：每块多少格（4 格 = 16px），面板「温度粒度」可实时改
+  },
   slope: { influence: 0.0 },
   fuelTypes: {
     grass:     { name: "干燥草地", fuelValue: 40,  burnRate: 4,  ignitionDelay: 4 },

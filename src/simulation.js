@@ -26,6 +26,8 @@ class FireSimulation {
     this.typeKeys = Object.keys(rules.fuelTypes);
     this.typeDefs = this.typeKeys.map(k => rules.fuelTypes[k]);
     this.defaultType = 0;
+    // 温度求解网格：每块多少格。默认 4 格（16px），面板「温度粒度」可实时改。
+    this.tempBlock = (rules.temp && rules.temp.blockCells) || 4;
     this.particles = new ParticleSystem(rules.sim.particleCap);
     this.time = 0;         // 模拟累计时间，噪声场相位用
     this._initFlow();
@@ -639,8 +641,11 @@ class FireSimulation {
     const t2 = this.temp2;
     t2.set(temp);
 
-    // 粗网格：16 倍降采样
-    const step = 16;
+    // 温度求解网格：每块 tempBlock 格（默认 4 格 = 16px）。
+    // 原来固定 16 格（64px），一个燃烧格会把整块 64px 都拉成 1，
+    // 温度显示是一格一格的大方块，"温度粒度"滑块再怎么调也细不下去。
+    // 改细后由双线性插值铺回逐格，温度才能真正贴着火的形状走。
+    const step = this.tempBlock || 4;
     const gw = Math.ceil(w / step), gh = Math.ceil(h / step);
     if (!this.blockTemp || this.blockTemp.length !== gw * gh) {
       this.blockTemp = new Float32Array(gw * gh);
@@ -663,18 +668,46 @@ class FireSimulation {
       if (t > bt[gi]) bt[gi] = t;
     }
 
-    // 块级合成风（供对流平流用）：基础风 + 随机气流，按块中心采样
+    // 块级合成风（供对流平流用）。温度块可能很密（4 格/块 = 2500 块），
+    // 每块都调一次 windAt 太贵，所以先在 16 格（64px）粗网格上采样一次 windAt，
+    // 再双线性铺到块网格——对流是缓变项，这样精度足够，开销从 O(块数) 降到 O(粗格数)。
+    const cs = this.rules.cell.size;
+    const wStep = 16;
+    const cw = Math.ceil(w / wStep), ch = Math.ceil(h / wStep);
+    if (!this.windCX || this.windCX.length !== cw * ch) {
+      this.windCX = new Float32Array(cw * ch);
+      this.windCY = new Float32Array(cw * ch);
+    }
+    const wcx = this.windCX, wcy = this.windCY;
+    for (let j = 0; j < ch; j++) {
+      const py = Math.min(h, (j + 0.5) * wStep);
+      for (let i2 = 0; i2 < cw; i2++) {
+        const px = Math.min(w, (i2 + 0.5) * wStep);
+        const wv = this.windAt(px * cs, py * cs);
+        wcx[j * cw + i2] = wv[0];
+        wcy[j * cw + i2] = wv[1];
+      }
+    }
     if (!this.blockWindX || this.blockWindX.length !== gw * gh) {
       this.blockWindX = new Float32Array(gw * gh);
       this.blockWindY = new Float32Array(gw * gh);
     }
     const bwx = this.blockWindX, bwy = this.blockWindY;
-    const cs = this.rules.cell.size;
     for (let by = 0; by < gh; by++) {
+      const cgy = ((by + 0.5) * step) / wStep - 0.5;
+      let j0 = Math.floor(cgy), ty = cgy - j0;
+      if (j0 < 0) { j0 = 0; ty = 0; } else if (j0 > ch - 1) { j0 = ch - 1; ty = 0; }
+      const j1 = Math.min(ch - 1, j0 + 1);
       for (let bx = 0; bx < gw; bx++) {
-        const wv = this.windAt((bx + 0.5) * step * cs, (by + 0.5) * step * cs);
-        bwx[by * gw + bx] = wv[0];
-        bwy[by * gw + bx] = wv[1];
+        const cgx = ((bx + 0.5) * step) / wStep - 0.5;
+        let i0 = Math.floor(cgx), tx = cgx - i0;
+        if (i0 < 0) { i0 = 0; tx = 0; } else if (i0 > cw - 1) { i0 = cw - 1; tx = 0; }
+        const i1 = Math.min(cw - 1, i0 + 1);
+        const gi = by * gw + bx;
+        bwx[gi] = (wcx[j0 * cw + i0] * (1 - tx) + wcx[j0 * cw + i1] * tx) * (1 - ty)
+                + (wcx[j1 * cw + i0] * (1 - tx) + wcx[j1 * cw + i1] * tx) * ty;
+        bwy[gi] = (wcy[j0 * cw + i0] * (1 - tx) + wcy[j0 * cw + i1] * tx) * (1 - ty)
+                + (wcy[j1 * cw + i0] * (1 - tx) + wcy[j1 * cw + i1] * tx) * ty;
       }
     }
 
@@ -682,8 +715,11 @@ class FireSimulation {
     // 扩散速度刻意放慢（松弛 0.12 + 每步 2 轮）：温度锋面以 ~2.4 块/秒推进，
     // 近火处形成稳定高温区，远处保持低温，梯度始终存在
     const rounds = 2;
-    const relax = 0.12;
-    const prev = this.blockResult || bn;
+    // 松弛系数按块大小反比放大：块越小，每块覆盖的格越少，必须让每步跨过的"格数"不变，
+    // 否则温度锋面在细网格上会缩成一小圈。relax*step 保持常数 → 物理扩散速度不随分辨率变。
+    const relax = Math.min(0.48, 0.12 * (16 / step));
+    // 温度粒度可在运行时改，块数量会变；长度不一致就从头起算，避免 set 越界
+    const prev = (this.blockResult && this.blockResult.length === gw * gh) ? this.blockResult : bn;
     bn.set(prev);
     // 热源块立即置为热源值
     for (let gi = 0; gi < gw * gh; gi++) {
@@ -746,25 +782,37 @@ class FireSimulation {
     const result = cur;
     this.blockResult = cur;
 
-    // 上采样到全图 + 梯度：每块内插值权重相同，按块区间批量写入避免逐格重复计算
-    // 块 b 写回自己的真实像素区间 [b*step, (b+1)*step)，与聚合坐标一致；
-    // 错位会让残余温度每步被读回时向左上漂移，最终堆积在角落
+    // 块级梯度（供火风用）：相邻块差分，量级与原来 16 格块一致，
+    // 于是火风强度不随温度分辨率变化。
     const k = this.fireWindScale;
+    if (!this.blockGradX || this.blockGradX.length !== gw * gh) {
+      this.blockGradX = new Float32Array(gw * gh);
+      this.blockGradY = new Float32Array(gw * gh);
+    }
+    const bgx = this.blockGradX, bgy = this.blockGradY;
     for (let by = 0; by < gh; by++) {
-      // 该块行覆盖的像素行范围
+      for (let bx = 0; bx < gw; bx++) {
+        const gi = by * gw + bx;
+        if (k <= 0) { bgx[gi] = 0; bgy[gi] = 0; continue; }
+        bgx[gi] = (result[by * gw + Math.min(gw - 1, bx + 1)]
+                 - result[by * gw + Math.max(0, bx - 1)]) * k * 5 / (2 * step);
+        bgy[gi] = (result[Math.min(gh - 1, by + 1) * gw + bx]
+                 - result[Math.max(0, by - 1) * gw + bx]) * k * 5 / (2 * step);
+      }
+    }
+
+    // 上采样：每块的值直接铺满它覆盖的格区间（与聚合坐标一致）。
+    // 温度场保留"温度粒度"给的块状分辨率，呈像素风小方块，不做平滑。
+    // 块 b 覆盖 [b*step, (b+1)*step)，写入必须用同一区间，否则残余温度会漂移。
+    for (let by = 0; by < gh; by++) {
       const py0 = by * step;
       const py1 = Math.min(h, py0 + step);
       for (let bx = 0; bx < gw; bx++) {
         const px0 = bx * step;
         const px1 = Math.min(w, px0 + step);
-        const c = result[by * gw + bx];
-        // 块中心值直接填充；梯度用相邻块差分
-        const gxv = k > 0
-          ? (result[by * gw + Math.min(gw - 1, bx + 1)] - result[by * gw + Math.max(0, bx - 1)]) * k * 5 / (2 * step)
-          : 0;
-        const gyv = k > 0
-          ? (result[Math.min(gh - 1, by + 1) * gw + bx] - result[Math.max(0, by - 1) * gw + bx]) * k * 5 / (2 * step)
-          : 0;
+        const gi = by * gw + bx;
+        const c = result[gi];
+        const gxv = bgx[gi], gyv = bgy[gi];
         for (let y = py0; y < py1; y++) {
           const row = y * w;
           for (let x = px0; x < px1; x++) {
@@ -879,6 +927,7 @@ class FireSimulation {
 
     this._blowAsh(dt, w, h);
     this._blowWater(dt);
+    this._flowWater(dt);
 
     // 粒子推进：下落灰烬逐粒查风场，落地时定居为灰烬格
     const cs = rules.cell.size;
@@ -1096,6 +1145,53 @@ class FireSimulation {
         if (delta[i] === 0) continue;
         water[i] = Math.max(0, Math.min(1, water[i] + delta[i]));
       }
+    }
+  }
+
+  // 超级简化的水流：每个有水格向"更干"的四邻推一点水，实现液面找平 + 向外摊开。
+  // 俯视图没有高度场，就不做"往低处流"，只按含水量差做扩散；水太薄（< MIN）就停住，
+  // 免得一点点水慢慢铺满整张图。用增量缓冲，避免一步之内顺着邻格传很远。
+  _flowWater(dt) {
+    if (!this.hasWater || !this.water) return;
+    const water = this.water;
+    const w = this.width, h = this.height;
+    if (!this._waterFlowDelta || this._waterFlowDelta.length !== water.length) {
+      this._waterFlowDelta = new Float32Array(water.length);
+    }
+    const delta = this._waterFlowDelta;
+    delta.fill(0);
+    const RATE = 0.5;    // 水位差每步被搬运的比例
+    const MIN = 0.12;    // 含水低于此值视为薄水膜，停止流动
+    const DIFF = 0.04;   // 水位差小于此值不流
+    let moved = false;
+    for (let i = 0; i < water.length; i++) {
+      const wv = water[i];
+      if (wv <= MIN) continue;
+      const x = i % w, y = (i / w) | 0;
+      for (let k = 0; k < 4; k++) {
+        let ni = -1;
+        if (k === 0) { if (y > 0) ni = i - w; }
+        else if (k === 1) { if (y < h - 1) ni = i + w; }
+        else if (k === 2) { if (x > 0) ni = i - 1; }
+        else { if (x < w - 1) ni = i + 1; }
+        if (ni < 0) continue;
+        const d = wv - water[ni];
+        if (d <= DIFF) continue;
+        let amt = d * RATE * 0.25;
+        const cap = wv * 0.2;   // 单格单步最多搬走自己 20%，防止一步抽干
+        if (amt > cap) amt = cap;
+        if (amt <= 0) continue;
+        delta[i] -= amt;
+        delta[ni] += amt;
+        moved = true;
+      }
+    }
+    if (moved) {
+      for (let i = 0; i < water.length; i++) {
+        if (delta[i] === 0) continue;
+        water[i] = Math.max(0, Math.min(1, water[i] + delta[i]));
+      }
+      this.hasWater = true;
     }
   }
 

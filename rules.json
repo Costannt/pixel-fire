@@ -29,6 +29,7 @@
     "extinguish": 0.35,
     "blowSpeed": 16
   },
+  "temp": { "blockCells": 4 },
   "slope": { "influence": 0.0 },
   "fuelTypes": {
     "grass":     { "name": "干燥草地", "fuelValue": 40,  "burnRate": 4,  "ignitionDelay": 4 },

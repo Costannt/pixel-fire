@@ -300,24 +300,43 @@ vm.runInContext(`
     if (sw5.cells[at(100, 100)] !== 4) throw new Error("湿炸药未被浇废");
     console.log("浇灭炸药: PASS (被浇处已成空地)");
 
-    // 12.6 强风搬水、弱风不动（水比灰烬重，阈值更高）
+    // 12.6 强风搬水：水被吹向下游，且总量守恒（水场独立，流/吹只搬运不凭空生成）
+    const centroid = (s) => {
+      let m = 0, sx = 0;
+      for (let i = 0; i < s.water.length; i++) {
+        const v = s.water[i];
+        if (v > 0) { m += v; sx += (i % 200) * v; }
+      }
+      return { m, cx: m ? sx / m : 0 };
+    };
     const sw6 = new FireSimulation(rules, 116);
     sw6.clearAll(); sw6.water[at(100, 100)] = 1; sw6.hasWater = true;
     const gale = { windSpeed: 20, windDirDeg: 90, fireWindScale: 0 };
-    for (let k = 0; k < 10; k++) sw6.step(dt, gale);
-    let east = 0, total = 0;
-    for (let x = 101; x <= 125; x++) east += sw6.water[at(x, 100)];
-    for (let x = 0; x < 200; x++) total += sw6.water[at(x, 100)];
-    if (!(east > 0.4)) throw new Error("强风未把水吹走: " + east.toFixed(3));
-    if (Math.abs(total - 1) > 0.2) throw new Error("搬水总量不守恒: " + total.toFixed(3));
+    for (let k = 0; k < 20; k++) sw6.step(dt, gale);
+    const c6 = centroid(sw6);
+    if (!(c6.cx > 103)) throw new Error("强风未把水往下游带: 质心x=" + c6.cx.toFixed(1));
+    if (Math.abs(c6.m - 1) > 0.2) throw new Error("搬水总量不守恒: " + c6.m.toFixed(3));
+    // 弱风：风不足以搬水（<阈值），只在水场内部摊开，质心应基本不动
     const sw7 = new FireSimulation(rules, 117);
     sw7.clearAll(); sw7.water[at(100, 100)] = 1; sw7.hasWater = true;
     const breeze = { windSpeed: 8, windDirDeg: 90, fireWindScale: 0 };
-    for (let k = 0; k < 10; k++) sw7.step(dt, breeze);
-    let east2 = 0;
-    for (let x = 101; x <= 125; x++) east2 += sw7.water[at(x, 100)];
-    if (east2 > 0.01) throw new Error("弱风不该吹动水: " + east2.toFixed(3));
-    console.log("风吹水: PASS (强风下游=" + east.toFixed(2) + ", 弱风下游=" + east2.toFixed(2) + ")");
+    for (let k = 0; k < 20; k++) sw7.step(dt, breeze);
+    const c7 = centroid(sw7);
+    if (Math.abs(c7.cx - 100) > 1.5) throw new Error("弱风把水吹偏了: 质心x=" + c7.cx.toFixed(1));
+    console.log("风吹水: PASS (强风质心x=" + c6.cx.toFixed(1) + ", 弱风质心x=" + c7.cx.toFixed(1) + ", 总量=" + c6.m.toFixed(2) + ")");
+
+    // 12.7 水流动：一坨水会向四周摊开（不是原地不动），总量守恒
+    const sw8 = new FireSimulation(rules, 118);
+    sw8.clearAll();
+    sw8.paintWater(100, 100, 3, "circle");
+    let beforeWet = 0;
+    for (let i = 0; i < sw8.water.length; i++) if (sw8.water[i] > 0.05) beforeWet++;
+    for (let k = 0; k < 30; k++) sw8.step(dt, p);
+    let afterWet = 0, sumW = 0;
+    for (let i = 0; i < sw8.water.length; i++) { if (sw8.water[i] > 0.05) afterWet++; sumW += sw8.water[i]; }
+    if (!(afterWet > beforeWet)) throw new Error("水没有流动摊开: 前=" + beforeWet + " 后=" + afterWet);
+    if (!(sumW > 1 && sumW < 200)) throw new Error("总水量异常: " + sumW.toFixed(2));
+    console.log("水流摊开: PASS (湿润格 " + beforeWet + " → " + afterWet + ", 总水量=" + sumW.toFixed(1) + ")");
   }
 
   console.log('ALL PASS');

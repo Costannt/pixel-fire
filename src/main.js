@@ -113,14 +113,16 @@ async function init() {
   const tempGran = document.getElementById("tempGran");
   const tempGranInput = document.getElementById("tempGranInput");
   const setTempGran = (v) => {
-    const g = Math.min(16, Math.max(1, Math.round(Number(v) || 1)));
+    const g = Math.min(16, Math.max(1, Math.round(Number(v) || 4)));
     tempGran.value = g;
     tempGranInput.value = g;
-    renderer.tempGranularity = g;
+    // 真正改温度求解的块大小（格/块）；渲染按 1 格逐格画，颜色随求解粒度成小方块
+    sim.tempBlock = g;
+    renderer.tempGranularity = 1;
   };
   tempGran.addEventListener("input", () => setTempGran(tempGran.value));
   tempGranInput.addEventListener("change", () => setTempGran(tempGranInput.value));
-  setTempGran(1);
+  setTempGran((rules.temp && rules.temp.blockCells) || 4);
 
   // ---- 吹灰阈值：滑块与输入双向同步，直接改运行中的规则 ----
   const ashBlow = document.getElementById("ashBlow");

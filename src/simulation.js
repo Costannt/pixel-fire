@@ -43,6 +43,11 @@ class FireSimulation {
     this._initNoise();
     this.time = 0;
     this.fillAll(this.defaultType);
+    // 块级温度求解器的记忆状态也要清，reset 不然旧热区会残留到新局面
+    if (this.blockTemp) this.blockTemp.fill(0);
+    if (this.blockNext) this.blockNext.fill(0);
+    if (this.blockScratch) this.blockScratch.fill(0);
+    if (this.blockResult) this.blockResult.fill(0);
   }
 
   // 随机气流：若干正弦波叠加成流函数，取旋度得风场。
@@ -67,6 +72,7 @@ class FireSimulation {
   }
 
   fillAll(typeIndex) {
+    this.clearAll();
     const n = this.width * this.height;
     this.cells = new Uint8Array(n);
     this.fuelType = new Uint8Array(n);
@@ -81,8 +87,14 @@ class FireSimulation {
   }
 
   clearAll() {
+    if (!this.cells) return; // 构造期数组还没建，无须清理
     this.cells.fill(CELL_EMPTY);
     this.temp.fill(0);
+    // 块级温度求解器状态一并清零，否则旧温度会作为初值渗入下一局
+    if (this.blockTemp) this.blockTemp.fill(0);
+    if (this.blockNext) this.blockNext.fill(0);
+    if (this.blockScratch) this.blockScratch.fill(0);
+    if (this.blockResult) this.blockResult.fill(0);
     this.particles.list.length = 0; // 空中的灰烬粒子一并清除
   }
 
@@ -293,7 +305,12 @@ class FireSimulation {
       if (bt[gi] > 0.5) bn[gi] = bt[gi];
       else if (bt[gi] > 0 && bn[gi] < bt[gi]) bn[gi] = bt[gi];
     }
-    let cur = bn, nxt = bt;
+    // 独立暂存数组做迭代：bt 是热源快照，全程只读，
+    // 否则第一轮 Jacobi 就会覆写热源值，固定注入失效
+    if (!this.blockScratch || this.blockScratch.length !== gw * gh) {
+      this.blockScratch = new Float32Array(gw * gh);
+    }
+    let cur = bn, nxt = this.blockScratch;
     for (let r = 0; r < rounds; r++) {
       for (let by = 0; by < gh; by++) {
         for (let bx = 0; bx < gw; bx++) {
@@ -345,14 +362,16 @@ class FireSimulation {
     this.blockResult = cur;
 
     // 上采样到全图 + 梯度：每块内插值权重相同，按块区间批量写入避免逐格重复计算
+    // 块 b 写回自己的真实像素区间 [b*step, (b+1)*step)，与聚合坐标一致；
+    // 错位会让残余温度每步被读回时向左上漂移，最终堆积在角落
     const k = this.fireWindScale;
     for (let by = 0; by < gh; by++) {
       // 该块行覆盖的像素行范围
-      const py0 = by === 0 ? 0 : ((by - 0.5) * step) | 0;
-      const py1 = by === gh - 1 ? h : (((by + 0.5) * step) | 0);
+      const py0 = by * step;
+      const py1 = Math.min(h, py0 + step);
       for (let bx = 0; bx < gw; bx++) {
-        const px0 = bx === 0 ? 0 : ((bx - 0.5) * step) | 0;
-        const px1 = bx === gw - 1 ? w : (((bx + 0.5) * step) | 0);
+        const px0 = bx * step;
+        const px1 = Math.min(w, px0 + step);
         const c = result[by * gw + bx];
         // 块中心值直接填充；梯度用相邻块差分
         const gxv = k > 0

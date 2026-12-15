@@ -343,6 +343,38 @@ class FireSimulation {
     this.fuelType.fill(typeIndex);
   }
 
+  // 载入一张已生成的地图。data 可以是：
+  //   - { fuel, water }：fuel 为燃料层（0=空地，1..N=fuelTypes 键序+1），
+  //     water 为可选的水层（每格 0~1，填海洋/湖泊用）
+  //   - 纯 Uint8Array：旧形式，只有燃料层（兼容）
+  // 要求先调用过 fillAll 或 clearAll 好让数组就位。
+  loadMap(data) {
+    if (!data || this.cells === undefined) return;
+    const fuelLayer = data.fuel ? data.fuel : data;
+    const waterLayer = data.water || null;
+    this.clearAll();
+    const w = this.width, h = this.height;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        const ti = (fuelLayer[i] | 0) - 1;
+        if (ti < 0 || ti >= this.typeKeys.length) {
+          this.cells[i] = CELL_EMPTY; // 海/背景，不起火
+          if (waterLayer) { this.water[i] = Math.max(this.water[i], waterLayer[i] || 0); }
+          continue;
+        }
+        const def = this.typeDefs[ti];
+        this.cells[i] = CELL_FUEL;
+        this.fuelType[i] = ti;
+        this.fuel[i] = this.fuelMax[i] = def.fuelValue;
+        if (waterLayer && waterLayer[i]) { this.water[i] = Math.max(this.water[i], waterLayer[i]); }
+      }
+    }
+    if (waterLayer) {
+      for (let i = 0; i < this.water.length; i++) if (this.water[i] > 0) this.hasWater = true;
+    }
+  }
+
   clearAll() {
     if (!this.cells) return; // 构造期数组还没建，无须清理
     this.cells.fill(CELL_EMPTY);

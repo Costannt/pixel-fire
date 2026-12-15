@@ -2,7 +2,7 @@
 const fs = require('fs');
 const vm = require('vm');
 const ctx = vm.createContext({ console });
-['src/params.js', 'src/fire-styles.js', 'src/particles.js', 'src/simulation.js', 'src/renderer.js']
+['src/params.js', 'src/fire-styles.js', 'src/maps.js', 'src/particles.js', 'src/simulation.js', 'src/renderer.js']
   .forEach(f => vm.runInContext(fs.readFileSync(__dirname + '/../' + f, 'utf8'), ctx));
 vm.runInContext(`
   const rules = DEFAULT_RULES;
@@ -338,6 +338,37 @@ vm.runInContext(`
     if (!(sumW > 1 && sumW < 200)) throw new Error("总水量异常: " + sumW.toFixed(2));
     console.log("水流摊开: PASS (湿润格 " + beforeWet + " → " + afterWet + ", 总水量=" + sumW.toFixed(1) + ")");
   }
+
+    // 13. 地图生成：所有预置地图都能生成、燃料覆盖合理、点火能烧起来（跑固定步数，不等烧尽）
+    {
+      for (const key of Object.keys(MAPS)) {
+        const map = generateMapData(key, sim.width, sim.height);
+        sim.loadMap(map);
+        const hasWater = !!map.water && map.water.some(w => w > 0.05);
+        let fuel = 0;
+        for (let i = 0; i < sim.cells.length; i++) if (sim.cells[i] !== 4) fuel++;
+        const coverage = fuel / sim.cells.length;
+        if (coverage < 0.05) throw new Error(key + " 地图燃料过少: " + (coverage * 100).toFixed(1) + "%");
+        if (coverage > 0.995) throw new Error(key + " 地图应包含空地, 覆盖率过高");
+        // 找一个燃料格点燃，跑 60 步，应产生燃烧/灰烬且不崩
+        let ignited = 0;
+        for (let i = 0; i < 200 && ignited < 1; i++) {
+          const x = 50 + (i * 37) % 100, y = 50 + (i * 53) % 100;
+          if (sim.cells[y * sim.width + x] !== 4 && sim.ignite(x, y)) ignited++;
+        }
+        if (ignited === 0) throw new Error(key + " 地图找不到可点燃的燃料");
+        for (let k = 0; k < 60; k++) sim.step(dt, p);
+        let burned = 0, ash = 0;
+        for (let i = 0; i < sim.cells.length; i++) {
+          if (sim.cells[i] === 2) burned++;
+          else if (sim.cells[i] === 3) ash++;
+        }
+        if (burned + ash < 1) throw new Error(key + " 点火后没烧起来");
+        console.log("地图 " + MAPS[key].name + ": 覆盖率=" + (coverage * 100).toFixed(1)
+          + "% 水=" + (hasWater ? "有" : "无") + " 燃烧=" + burned + " 灰烬=" + ash);
+      }
+      console.log("地图生成: PASS");
+    }
 
   console.log('ALL PASS');
 `, ctx);

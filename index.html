@@ -79,7 +79,12 @@
       <div class="presets">
         <button id="fillBtn">填满草地</button>
         <button id="clearBtn">清空场地</button>
-        <button id="resetBtn">随机重置</button>
+      </div>
+
+      <div class="mapsRow">
+        <select id="mapSelect" title="选择初始地图"></select>
+        <button id="genMapBtn" title="用当前选择的地图生成">生成</button>
+        <button id="randomMapBtn" title="随机生成一张地形图">随机地形</button>
       </div>
 
       <label class="row">配色 <select id="fireStyle"></select></label>
@@ -94,6 +99,7 @@
 
   <script src="src/params.js"></script>
   <script src="src/fire-styles.js"></script>
+  <script src="src/maps.js"></script>
   <script src="src/particles.js"></script>
   <script src="src/simulation.js"></script>
   <script src="src/renderer.js"></script>

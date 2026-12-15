@@ -289,11 +289,33 @@ async function init() {
     running = false;
     renderer.render(sim);
   });
-  document.getElementById("resetBtn").addEventListener("click", () => {
-    sim.reset((Math.random() * 0xFFFFFFFF) >>> 0);
+  // ---- 地图选择与随机生成 ----
+  const mapSelect = document.getElementById("mapSelect");
+  const genMapBtn = document.getElementById("genMapBtn");
+  const randomMapBtn = document.getElementById("randomMapBtn");
+  const applyMap = (key) => {
+    if (typeof generateMapData !== "function") return;
+    const data = generateMapData(key, sim.width, sim.height);
+    sim.loadMap(data);
     running = false;
     renderer.render(sim);
+  };
+  for (const key of Object.keys(MAPS)) {
+    const opt = document.createElement("option");
+    opt.value = key;
+    opt.textContent = MAPS[key].name;
+    mapSelect.appendChild(opt);
+  }
+  mapSelect.value = "world";
+  genMapBtn.addEventListener("click", () => applyMap(mapSelect.value));
+  randomMapBtn.addEventListener("click", () => {
+    const keys = Object.keys(MAPS);
+    const r = keys[(Math.random() * keys.length) | 0];
+    mapSelect.value = r;
+    applyMap(r);
   });
+  // 默认载入世界地图，省得刚打开是一片空
+  applyMap("world");
 
   // ---- 配色 ----
   const styleSelect = document.getElementById("fireStyle");

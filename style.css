@@ -130,4 +130,8 @@ button:hover { background: #343a44; }
 .presets { display: flex; gap: 6px; }
 .presets button { flex: 1; font-size: 12px; }
 
+.mapsRow { display: flex; gap: 6px; }
+.mapsRow select { flex: 1.4; min-width: 0; }
+.mapsRow button { flex: 1; font-size: 11px; padding: 6px 4px; }
+
 .stats { display: flex; justify-content: space-between; color: #9ab; }

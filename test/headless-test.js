@@ -57,14 +57,22 @@ vm.runInContext(`
   if (mag5 <= mag0) throw new Error('火风缩放无效');
 
   // 4. 重型炸药连锁
+  // 覆盖判定看真实格数：s.ash 只是当步转化数，
+  // 爆风会把灰烬卷走成空地，所以"已烧过"= 灰烬 + 空地
   sim.fillAll(4);
   sim.ignite(100, 100);
   ticks = 0;
   do { s = sim.step(dt, p); ticks++; if (ticks > 3000) throw new Error('炸药未终止'); }
   while (!s.idle);
-  console.log('炸药: ticks=' + ticks, 'ash=' + s.ash);
-  // 冲击波寿命加长后强风把更多灰烬卷走，覆盖判定放宽
-  if (s.ash < 32000) throw new Error('连锁未覆盖');
+  {
+    let ashCells = 0, emptyCells = 0;
+    for (let i = 0; i < sim.cells.length; i++) {
+      if (sim.cells[i] === 3) ashCells++;
+      else if (sim.cells[i] === 4) emptyCells++;
+    }
+    console.log('炸药: ticks=' + ticks, '灰烬格=' + ashCells, '已烧过=' + (ashCells + emptyCells) + '/40000');
+    if (ashCells + emptyCells < 36000) throw new Error('连锁未覆盖');
+  }
 
   // 5. 强风吹灰烬 + 落地定居（测试关闭随机气流避免涡旋把灰烬吹回来）
   sim.fillAll(0);

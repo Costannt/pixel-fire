@@ -27,8 +27,8 @@ class FireSimulation {
     this.typeDefs = this.typeKeys.map(k => rules.fuelTypes[k]);
     this.defaultType = 0;
     this.particles = new ParticleSystem(rules.sim.particleCap);
-    this.gusts = [];       // 爆炸气流
     this.time = 0;         // 模拟累计时间，噪声场相位用
+    this._initFlow();
     this.enableRandomGust = false;
     this.noiseWaves = [];  // 随机气流的流函数分量
     this.gustAmp = 0;      // 随机气流总强度（随时间起伏）
@@ -39,10 +39,14 @@ class FireSimulation {
     this.seed = seed;
     this.rng = mulberry32(seed);
     this.particles.list.length = 0;
-    this.gusts.length = 0;
     this._initNoise();
     this.time = 0;
     this.fillAll(this.defaultType);
+    // 流体场记忆一并清零（fillAll 会走 clearAll）
+    this.flowP.fill(0);
+    this.flowU.fill(0);
+    this.flowV.fill(0);
+    this.flowPeak = 0;
     // 块级温度求解器的记忆状态也要清，reset 不然旧热区会残留到新局面
     if (this.blockTemp) this.blockTemp.fill(0);
     if (this.blockNext) this.blockNext.fill(0);
@@ -71,6 +75,156 @@ class FireSimulation {
     }
   }
 
+  // ---- 爆炸气流：线性声学（可压缩）求解器 ----
+  // 冲击波本质是压缩波，用"不可压 NS + 硬编码前锋"都做不对：
+  // 不可压流只能把动量就地耗散，波前永远推不出去。
+  // 这里用一阶声学方程，交错网格（pressure 在块心、速度在面心）：
+  //   ∂p/∂t = -c² ∇·u       连续性（压缩性驱动压力起伏）
+  //   ∂u/∂t = -∇p           动量（压力梯度推动空气）
+  // 爆炸只在爆心向 p 注入一个脉冲，之后波以声速 c 自行向外传播、
+  // 叠加、被几何扩散和阻尼削弱——没有任何半径/寿命/前锋参数
+  _initFlow() {
+    const step = 4; // 流体块 = 4 格（16px），保证声速 CFL 稳定
+    const gw = Math.ceil(this.width / step), gh = Math.ceil(this.height / step);
+    this.flowStep = step;
+    this.flowGw = gw;
+    this.flowGh = gh;
+    this.flowDx = step * this.rules.cell.size;
+    // 声速 px/s。显式格式稳定性要求 c·dt/dx ≤ 0.5（不是 1），
+    // 所以每步再拆 flowSub 个子步：dt=0.05、dx=16 时
+    // c·(dt/2)/dx = 0.36，留足余量
+    this.flowC = 230;
+    this.flowSub = 2;
+    this.flowP = new Float32Array(gw * gh);           // 块心压力
+    this.flowU = new Float32Array((gw + 1) * gh);     // x 面速度
+    this.flowV = new Float32Array(gw * (gh + 1));     // y 面速度
+    this.flowPeak = 0;
+  }
+
+  // 爆炸注入：向爆心附近几个块加压力脉冲（平滑高斯形，避免锯齿）
+  _injectBlast(exPx, eyPx, power, maxPx) {
+    const dx = this.flowDx;
+    const cxb = exPx / dx, cyb = eyPx / dx;
+    const rb = Math.max(1.2, maxPx / dx);
+    const gw = this.flowGw, gh = this.flowGh;
+    const amp = power * 1200; // 压力脉冲幅度（线性系统，整体等比缩放）
+    const x0 = Math.max(0, Math.floor(cxb - rb)), x1 = Math.min(gw - 1, Math.ceil(cxb + rb));
+    const y0 = Math.max(0, Math.floor(cyb - rb)), y1 = Math.min(gh - 1, Math.ceil(cyb + rb));
+    let out = 0;
+    for (let by = y0; by <= y1; by++) {
+      for (let bx = x0; bx <= x1; bx++) {
+        const ddx = bx + 0.5 - cxb, ddy = by + 0.5 - cyb;
+        const d = Math.sqrt(ddx * ddx + ddy * ddy);
+        if (d > rb) continue;
+        const u = d / rb;
+        this.flowP[by * gw + bx] += amp * Math.exp(-2 * u * u);
+        out++;
+      }
+    }
+    this._flowDirty = true;   // 有新能量，解除静默跳过
+    this._flowIdle = false;
+    return out;
+  }
+
+  // 声学步进：连续性 → 动量 → 阻尼（时间可逆的波传播 + 单调耗散）
+  _updateFlow(fullDt) {
+    // 场已静默时整段跳过，无爆炸的普通火情不付这份开销
+    if (!this._flowDirty && this.flowPeak < 0.05) {
+      if (!this._flowIdle) {
+        this.flowP.fill(0);
+        this.flowU.fill(0);
+        this.flowV.fill(0);
+        this._flowIdle = true;
+      }
+      return;
+    }
+    this._flowIdle = false;
+    const sub = this.flowSub;
+    const dt = fullDt / sub;
+    for (let s = 0; s < sub; s++) this._flowSubstep(dt);
+    // 记录峰值（供 windAt 早退与 idle 判定）
+    const u = this.flowU, v = this.flowV;
+    let peak = 0;
+    for (let gi = 0; gi < u.length; gi++) {
+      const m = Math.abs(u[gi]);
+      if (m > peak) peak = m;
+    }
+    for (let gi = 0; gi < v.length; gi++) {
+      const m = Math.abs(v[gi]);
+      if (m > peak) peak = m;
+    }
+    this.flowPeak = peak;
+    if (peak < 0.05) this._flowDirty = false;
+  }
+
+  _flowSubstep(dt) {
+    const gw = this.flowGw, gh = this.flowGh;
+    const dx = this.flowDx;
+    const c2 = this.flowC * this.flowC;
+    const p = this.flowP, u = this.flowU, v = this.flowV;
+    const uw = gw + 1;   // u 每行宽度
+    const vw = gw;       // v 每行宽度
+
+    // 1) 连续性：压力随散度变化（压缩→升压，膨胀→降压）
+    const kDiv = c2 * dt / dx;
+    for (let by = 0; by < gh; by++) {
+      for (let bx = 0; bx < gw; bx++) {
+        const gi = by * gw + bx;
+        const du = u[by * uw + bx + 1] - u[by * uw + bx];
+        const dv = v[(by + 1) * vw + bx] - v[by * vw + bx];
+        p[gi] -= kDiv * (du + dv);
+      }
+    }
+
+    // 2) 动量：速度由相邻块心的压力梯度驱动
+    const kGrad = dt / dx;
+    for (let by = 0; by < gh; by++) {
+      for (let bx = 0; bx <= gw; bx++) {
+        const li = by * gw + Math.max(0, bx - 1);
+        const ri = by * gw + Math.min(gw - 1, bx);
+        u[by * uw + bx] -= kGrad * (p[ri] - p[li]);
+      }
+    }
+    for (let by = 0; by <= gh; by++) {
+      for (let bx = 0; bx < gw; bx++) {
+        const ti = Math.min(gh - 1, Math.max(0, by - 1)) * gw + bx;
+        const bi = Math.min(gh - 1, by) * gw + bx;
+        v[by * vw + bx] -= kGrad * (p[bi] - p[ti]);
+      }
+    }
+
+    // 3) 阻尼：空气吸收 + 开放边界。边界一列/行额外衰减，
+    //    让波能"走出去"而不是在墙上反复反射
+    const damp = Math.exp(-dt / 0.8);
+    const edge = 0.55;
+    // 压力场做一点邻域扩散：只杀网格尺度的棋盘振荡，
+    // 对几个块宽的波包几乎无损
+    const p2 = this._flowP2 || (this._flowP2 = new Float32Array(p.length));
+    p2.set(p);
+    const pd = 0.12;
+    for (let by = 0; by < gh; by++) {
+      for (let bx = 0; bx < gw; bx++) {
+        const gi = by * gw + bx;
+        let sum = p2[gi], cnt = 1;
+        if (bx > 0) { sum += p2[gi - 1]; cnt++; }
+        if (bx < gw - 1) { sum += p2[gi + 1]; cnt++; }
+        if (by > 0) { sum += p2[gi - gw]; cnt++; }
+        if (by < gh - 1) { sum += p2[gi + gw]; cnt++; }
+        p[gi] = (p2[gi] + pd * (sum / cnt - p2[gi])) * damp;
+      }
+    }
+    for (let by = 0; by < gh; by++) {
+      for (let bx = 0; bx <= gw; bx++) {
+        const idx = by * uw + bx;
+        u[idx] *= (bx === 0 || bx === gw) ? edge : 1;
+      }
+    }
+    for (let by = 0; by <= gh; by++) {
+      const rowDamp = (by === 0 || by === gh) ? edge : 1;
+      for (let bx = 0; bx < gw; bx++) v[by * vw + bx] *= rowDamp;
+    }
+  }
+
   fillAll(typeIndex) {
     this.clearAll();
     const n = this.width * this.height;
@@ -90,11 +244,15 @@ class FireSimulation {
     if (!this.cells) return; // 构造期数组还没建，无须清理
     this.cells.fill(CELL_EMPTY);
     this.temp.fill(0);
-    // 块级温度求解器状态一并清零，否则旧温度会作为初值渗入下一局
+    // 块级温度求解器状态与流体速度场一并清零，否则旧状态渗入下一局
     if (this.blockTemp) this.blockTemp.fill(0);
     if (this.blockNext) this.blockNext.fill(0);
     if (this.blockScratch) this.blockScratch.fill(0);
     if (this.blockResult) this.blockResult.fill(0);
+    if (this.flowP) this.flowP.fill(0);
+    if (this.flowU) this.flowU.fill(0);
+    if (this.flowV) this.flowV.fill(0);
+    this.flowPeak = 0;
     this.particles.list.length = 0; // 空中的灰烬粒子一并清除
   }
 
@@ -211,21 +369,37 @@ class FireSimulation {
       }
     }
 
-    // 爆炸气流：行进波（窄脉冲环）。波以 speed 向外推进，
-    // 只在 [front-band, front] 环带内有风，前缘最猛向后缘衰减，
-    // 波过之处恢复静止 —— 一圈圈涟漪往外推
-    for (const g of this.gusts) {
-      const dx = px - g.x, dy = py - g.y;
-      const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      // 环带：后缘 = front - band，前缘 = front。带外静止
-      const band = 60 + g.power * 0.3; // 带宽随威力略增
-      if (d >= g.radius || d > g.front || d < g.front - band) continue;
-      const t = Math.max(0, g.life / g.dur);
-      // 波内位置 0=前缘 1=后缘，前缘最强
-      const u = (g.front - d) / band;
-      const strength = (1 - 0.8 * u) * t;
-      wx += (dx / d) * g.power * strength;
-      wy += (dy / d) * g.power * strength;
+    // 爆炸气流：从声学求解器的交错网格上双线性取样
+    // u 在块左界的面上（x=ux*dx，y 方向落在块心），v 同理转置
+    if (this.flowPeak > 0.5) {
+      const dx = this.flowDx;
+      const gw = this.flowGw, gh = this.flowGh;
+      const inv = 1 / rules.cell.size; // px/s -> 格/秒
+
+      // u 场：(gw+1) x gh
+      let fx = px / dx, fy = py / dx - 0.5;
+      if (fx < 0) fx = 0; if (fx > gw) fx = gw;
+      if (fy < 0) fy = 0; if (fy > gh - 1) fy = gh - 1;
+      const ux0 = Math.min(gw - 1, Math.floor(fx)), ux1 = Math.min(gw, ux0 + 1);
+      const uy0 = Math.min(gh - 1, Math.floor(fy)), uy1 = Math.min(gh - 1, uy0 + 1);
+      const utx = Math.min(1, fx - ux0), uty = fy - uy0;
+      const uw = gw + 1, u = this.flowU;
+      const uVal = (u[uy0 * uw + ux0] * (1 - utx) + u[uy0 * uw + ux1] * utx) * (1 - uty)
+                 + (u[uy1 * uw + ux0] * (1 - utx) + u[uy1 * uw + ux1] * utx) * uty;
+
+      // v 场：gw x (gh+1)
+      let gx = px / dx - 0.5, gy = py / dx;
+      if (gx < 0) gx = 0; if (gx > gw - 1) gx = gw - 1;
+      if (gy < 0) gy = 0; if (gy > gh) gy = gh;
+      const vx0 = Math.min(gw - 1, Math.floor(gx)), vx1 = Math.min(gw - 1, vx0 + 1);
+      const vy0 = Math.min(gh - 1, Math.floor(gy)), vy1 = Math.min(gh, vy0 + 1);
+      const vtx = gx - vx0, vty = Math.min(1, gy - vy0);
+      const vw = gw, v = this.flowV;
+      const vVal = (v[vy0 * vw + vx0] * (1 - vtx) + v[vy0 * vw + vx1] * vtx) * (1 - vty)
+                 + (v[vy1 * vw + vx0] * (1 - vtx) + v[vy1 * vw + vx1] * vtx) * vty;
+
+      wx += uVal * inv;
+      wy += vVal * inv;
     }
 
     // 随机气流：流函数 ψ 取旋度得风，正弦波叠加，全场光滑无截断
@@ -424,15 +598,8 @@ class FireSimulation {
 
     let burning = 0, preheat = 0, ashCount = 0;
 
-    for (let k = this.gusts.length - 1; k >= 0; k--) {
-      this.gusts[k].life -= dt;
-      // 前锋推进，到达最大半径后停驻（尾风继续衰减到消亡）
-      if (this.gusts[k].front < this.gusts[k].radius) {
-        this.gusts[k].front = Math.min(this.gusts[k].radius,
-          this.gusts[k].front + this.gusts[k].speed * dt);
-      }
-      if (this.gusts[k].life <= 0) this.gusts.splice(k, 1);
-    }
+    // 流体速度场步进（爆炸气流的传播/衰减由它自然演化）
+    this._updateFlow(dt);
 
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -512,7 +679,7 @@ class FireSimulation {
       { w: bw, h: bh }
     );
 
-    const idle = burning === 0 && preheat === 0 && this.gusts.length === 0
+    const idle = burning === 0 && preheat === 0 && this.flowPeak < 0.3
       && this.particles.list.length === 0;
     return { burning, preheat, ash: ashCount, idle };
   }
@@ -572,18 +739,9 @@ class FireSimulation {
     const ex = (cx + 0.5) * cs, ey = (cy + 0.5) * cs;
 
     if (def.gust > 0) {
-      if (this.gusts.length >= 24) this.gusts.shift();
-      // 行进波冲击波：前锋从爆心向外扫，未到之处无风，
-      // 扫过时猛烈外推，过后留尾风。传播速度与威力挂钩
-      this.gusts.push({
-        x: ex, y: ey,
-        front: 0,                              // 前锋当前位置（像素）
-        speed: 150 + def.gust * 0.9,           // 前锋推进速度 px/s
-        radius: R * cs * (3 + def.gust / 60),  // 最大作用半径
-        power: def.gust,
-        life: 1.6 + def.gust / 120,            // 寿命 1.6~3 秒，随威力加长
-        dur: 1.6 + def.gust / 120
-      });
+      // 声学模型里爆炸只是压力脉冲的注入源，
+      // 传播距离由声速决定，不再需要"作用半径"参数
+      this._injectBlast(ex, ey, def.gust, R * cs * 0.9);
     }
 
     const sparkCount = def.sparks || 0;

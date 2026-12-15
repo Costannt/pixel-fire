@@ -15,6 +15,7 @@ let mainRuntime = {
 const tool = {
   mode: "ignite",
   brushType: 0,   // 燃料编号或 "ash" / "ashAir"
+  brushShape: "circle", // 笔刷形状：circle/square/diamond/triangle/invTriangle/cross/star/ring
   size: 3
 };
 
@@ -205,6 +206,12 @@ async function init() {
     document.getElementById("brushSizeLabel").textContent = tool.size;
   });
 
+  // 笔刷形状
+  const brushShape = document.getElementById("brushShape");
+  brushShape.addEventListener("change", () => {
+    tool.brushShape = brushShape.value;
+  });
+
   // ---- 预制状态 ----
   document.getElementById("fillBtn").addEventListener("click", () => {
     sim.fillAll(0);
@@ -244,11 +251,11 @@ async function init() {
     if (tool.mode === "ignite") {
       if (sim.ignite(x, y)) running = true;
     } else if (tool.mode === "brush") {
-      sim.brush(x, y, tool.size, tool.brushType);
+      sim.brush(x, y, tool.size, tool.brushType, tool.brushShape);
     } else if (tool.mode === "erase") {
-      sim.erase(x, y, tool.size);
+      sim.erase(x, y, tool.size, tool.brushShape);
     } else if (tool.mode === "extinguish") {
-      sim.extinguish(x, y, tool.size);
+      sim.extinguish(x, y, tool.size, tool.brushShape);
     }
   };
 

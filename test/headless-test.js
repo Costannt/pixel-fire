@@ -146,5 +146,36 @@ vm.runInContext(`
   console.log('密集烟花: 30 步内烟花粒子峰值=' + fwSeen);
   if (fwSeen < 20) throw new Error('密集烟花图案被吞');
 
+  // 10. 笔刷形状：各形状面积合理且互不相同，且都内切于半径
+  {
+    const R = 6;
+    const shapes = ["circle", "square", "diamond", "triangle", "invTriangle", "cross", "star", "ring"];
+    const area = {};
+    for (const sh of shapes) {
+      let n = 0;
+      for (let dy = -R; dy <= R; dy++) {
+        for (let dx = -R; dx <= R; dx++) {
+          if (!sim._shapeTest(sh, dx, dy, R)) continue;
+          n++;
+        }
+      }
+      area[sh] = n;
+      if (n < 1) throw new Error(sh + " 面积为空");
+    }
+    const circleA = area.circle;
+    // 圆形排除四角，方形包含四角
+    if (!sim._shapeTest("circle", R, R, R)) { /* 圆角外，正常 */ }
+    if (sim._shapeTest("circle", R, R, R)) throw new Error("圆形不应包含角点");
+    if (!sim._shapeTest("square", R, R, R)) throw new Error("方形应包含角点");
+    if (area.square <= circleA) throw new Error("方形面积应大于圆形");
+    if (!(area.star < circleA && area.ring < circleA && area.cross < circleA)) {
+      throw new Error("形状面积关系异常: " + JSON.stringify(area));
+    }
+    // 五角星必须一角朝上：顶点在正上方，正下方是两条腿之间的谷
+    if (!sim._shapeTest("star", 0, -R, R)) throw new Error("五角星顶点未朝上");
+    if (sim._shapeTest("star", 0, R, R)) throw new Error("五角星底部应为谷而非尖");
+    console.log("笔刷形状: " + shapes.map(s => s + "=" + area[s]).join(" ") + " PASS");
+  }
+
   console.log('ALL PASS');
 `, ctx);

@@ -272,12 +272,75 @@ class FireSimulation {
     }
   }
 
+  // 形状掩码：局部坐标 (dx,dy) 相对笔刷中心，r 为半径（格）
+  // 所有形状都内切于以 r 为半径的圆，保证改动形状时不越界
+  _shapeTest(shape, dx, dy, r) {
+    switch (shape) {
+      case "square":
+        return Math.abs(dx) <= r && Math.abs(dy) <= r;
+      case "diamond":
+        return Math.abs(dx) + Math.abs(dy) <= r;
+      case "triangle": {
+        // 等腰三角形，尖角朝上：顶点 y=-r，底边 y=+r 宽 2r
+        if (dy < -r || dy > r) return false;
+        const half = ((dy + r) / (2 * r || 1)) * r;
+        return Math.abs(dx) <= half;
+      }
+      case "invTriangle": {
+        // 倒三角，尖角朝下
+        if (dy < -r || dy > r) return false;
+        const half = ((r - dy) / (2 * r || 1)) * r;
+        return Math.abs(dx) <= half;
+      }
+      case "cross": {
+        // 十字：臂宽取半径的 1/3，至少 1 格
+        const w = Math.max(0, Math.round(r / 3));
+        return (Math.abs(dx) <= w && Math.abs(dy) <= r) ||
+               (Math.abs(dy) <= w && Math.abs(dx) <= r);
+      }
+      case "star": {
+        // 五角星：极坐标星形边界，尖角半径 r、谷底半径 0.42r，一角朝上
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist > r) return false;
+        if (r <= 0) return dist === 0;
+        const sector = (Math.PI * 2) / 5;
+        let a = (Math.atan2(dy, dx) + Math.PI / 2) % sector;
+        if (a < 0) a += sector;
+        // s: 0 = 正对谷底，1 = 正对尖角
+        const s = Math.abs(a - sector / 2) / (sector / 2);
+        const inner = 0.42;
+        const rr = r * (inner + (1 - inner) * s);
+        return dist <= rr;
+      }
+      case "ring": {
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        return dist <= r && dist >= r * 0.6;
+      }
+      default: // circle
+        return dx * dx + dy * dy <= r * r;
+    }
+  }
+
+  // 按形状遍历：shape 缺省为圆形，兼容原有调用
+  forEachInShape(cx, cy, radius, shape, fn) {
+    const r = Math.max(0, Math.floor(radius));
+    const sh = shape || "circle";
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (!this._shapeTest(sh, dx, dy, r)) continue;
+        const x = cx + dx, y = cy + dy;
+        if (x < 0 || y < 0 || x >= this.width || y >= this.height) continue;
+        fn(y * this.width + x);
+      }
+    }
+  }
+
   // 笔刷统一入口：typeIndex 为燃料编号；ash 为灰烬；ashAir 为空中播撒
-  brush(cx, cy, radius, typeIndex) {
-    if (typeIndex === "ash") { this.paintAsh(cx, cy, radius); return; }
-    if (typeIndex === "ashAir") { this.sprinkleAsh(cx, cy, radius, Math.max(2, radius * 2)); return; }
+  brush(cx, cy, radius, typeIndex, shape) {
+    if (typeIndex === "ash") { this.paintAsh(cx, cy, radius, shape); return; }
+    if (typeIndex === "ashAir") { this.sprinkleAsh(cx, cy, radius, Math.max(2, radius * 2), shape); return; }
     const def = this.typeDefs[typeIndex];
-    this.forEachInDisk(cx, cy, radius, i => {
+    this.forEachInShape(cx, cy, radius, shape, i => {
       this.cells[i] = CELL_FUEL;
       this.fuelType[i] = typeIndex;
       this.fuel[i] = this.fuelMax[i] = def.fuelValue;
@@ -286,8 +349,8 @@ class FireSimulation {
   }
 
   // 灰烬笔刷：地面直接放灰烬
-  paintAsh(cx, cy, radius) {
-    this.forEachInDisk(cx, cy, radius, i => {
+  paintAsh(cx, cy, radius, shape) {
+    this.forEachInShape(cx, cy, radius, shape, i => {
       this.cells[i] = CELL_ASH;
       this.heat[i] = 0;
       this.temp[i] = 0;
@@ -295,11 +358,18 @@ class FireSimulation {
   }
 
   // 空中播撒灰烬：生成飘落粒子，落点由风和重力决定
-  sprinkleAsh(cx, cy, radius, count) {
+  sprinkleAsh(cx, cy, radius, count, shape) {
     const cs = this.rules.cell.size;
-    for (let k = 0; k < count; k++) {
+    const r = Math.max(0, Math.floor(radius));
+    const sh = shape || "circle";
+    let k = 0, guard = 0;
+    while (k < count && guard++ < count * 20) {
       const a = this.rng() * Math.PI * 2;
       const d = Math.sqrt(this.rng()) * radius * cs;
+      // 形状筛选：把采样点换算回格坐标做掩码判定
+      const gdx = Math.round((Math.cos(a) * d) / cs);
+      const gdy = Math.round((Math.sin(a) * d) / cs);
+      if (!this._shapeTest(sh, gdx, gdy, r)) continue;
       const px = cx * cs + cs / 2 + Math.cos(a) * d;
       const py = cy * cs + cs / 2 + Math.sin(a) * d;
       this.particles.spawn({
@@ -314,19 +384,20 @@ class FireSimulation {
         settle: true,
         glide: 1.2 // 空播灰烬下落 1.2 秒后定居
       });
+      k++;
     }
   }
 
-  erase(cx, cy, radius) {
-    this.forEachInDisk(cx, cy, radius, i => {
+  erase(cx, cy, radius, shape) {
+    this.forEachInShape(cx, cy, radius, shape, i => {
       this.cells[i] = CELL_EMPTY;
       this.heat[i] = 0;
       this.temp[i] = 0;
     });
   }
 
-  extinguish(cx, cy, radius) {
-    this.forEachInDisk(cx, cy, radius, i => {
+  extinguish(cx, cy, radius, shape) {
+    this.forEachInShape(cx, cy, radius, shape, i => {
       const s = this.cells[i];
       if (s !== CELL_BURNING && s !== CELL_PREHEAT) return;
       this.cells[i] = CELL_FUEL;

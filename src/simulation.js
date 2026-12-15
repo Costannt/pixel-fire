@@ -211,13 +211,19 @@ class FireSimulation {
       }
     }
 
-    // 爆炸气流：线性衰减 + 平方衰减混合，近处强远处仍可感知
+    // 爆炸气流：行进波。前锋以 speed 向外推进，
+    // 前锋带（front 后方 ~40px）风力最强，向内线性衰减为尾风，
+    // 前锋未到之处完全静止 —— 产生"波扫过"的传播感
     for (const g of this.gusts) {
       const dx = px - g.x, dy = py - g.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      if (d >= g.radius) continue;
+      if (d >= g.radius || d > g.front) continue; // 半径外或前锋未到：静止
       const t = g.life / g.dur;
-      const fall = (0.7 * (1 - d / g.radius) + 0.3 * (1 - d / g.radius) ** 2) * t;
+      // 波内位置：0=前锋处 1=爆心
+      const u = 1 - d / g.front;
+      // 强度沿波内位置：前锋带最强，向内衰减（尾风）
+      const behind = 0.25 + 0.75 * (1 - Math.min(1, u * 5)); // u<0.2 时≈1，向内趋 0.25
+      const fall = behind * t;
       wx += (dx / d) * g.power * fall;
       wy += (dy / d) * g.power * fall;
     }
@@ -420,6 +426,11 @@ class FireSimulation {
 
     for (let k = this.gusts.length - 1; k >= 0; k--) {
       this.gusts[k].life -= dt;
+      // 前锋推进，到达最大半径后停驻（尾风继续衰减到消亡）
+      if (this.gusts[k].front < this.gusts[k].radius) {
+        this.gusts[k].front = Math.min(this.gusts[k].radius,
+          this.gusts[k].front + this.gusts[k].speed * dt);
+      }
       if (this.gusts[k].life <= 0) this.gusts.splice(k, 1);
     }
 
@@ -562,12 +573,15 @@ class FireSimulation {
 
     if (def.gust > 0) {
       if (this.gusts.length >= 24) this.gusts.shift();
+      // 行进波冲击波：前锋从爆心向外扫，未到之处无风，
+      // 扫过时猛烈外推，过后留尾风。传播速度与威力挂钩
       this.gusts.push({
         x: ex, y: ey,
-        // 冲击波半径与威力挂钩：大威力炸药冲得更远
-        radius: R * cs * (2.5 + def.gust / 100),
+        front: 0,                              // 前锋当前位置（像素）
+        speed: 150 + def.gust * 0.9,           // 前锋推进速度 px/s
+        radius: R * cs * (3 + def.gust / 60),  // 最大作用半径
         power: def.gust,
-        life: 1.6 + def.gust / 120,   // 寿命 1.6~3 秒，随威力加长
+        life: 1.6 + def.gust / 120,            // 寿命 1.6~3 秒，随威力加长
         dur: 1.6 + def.gust / 120
       });
     }

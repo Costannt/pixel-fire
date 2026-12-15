@@ -211,21 +211,21 @@ class FireSimulation {
       }
     }
 
-    // 爆炸气流：行进波。前锋以 speed 向外推进，
-    // 前锋带（front 后方 ~40px）风力最强，向内线性衰减为尾风，
-    // 前锋未到之处完全静止 —— 产生"波扫过"的传播感
+    // 爆炸气流：行进波（窄脉冲环）。波以 speed 向外推进，
+    // 只在 [front-band, front] 环带内有风，前缘最猛向后缘衰减，
+    // 波过之处恢复静止 —— 一圈圈涟漪往外推
     for (const g of this.gusts) {
       const dx = px - g.x, dy = py - g.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      if (d >= g.radius || d > g.front) continue; // 半径外或前锋未到：静止
-      const t = g.life / g.dur;
-      // 波内位置：0=前锋处 1=爆心
-      const u = 1 - d / g.front;
-      // 强度沿波内位置：前锋带最强，向内衰减（尾风）
-      const behind = 0.25 + 0.75 * (1 - Math.min(1, u * 5)); // u<0.2 时≈1，向内趋 0.25
-      const fall = behind * t;
-      wx += (dx / d) * g.power * fall;
-      wy += (dy / d) * g.power * fall;
+      // 环带：后缘 = front - band，前缘 = front。带外静止
+      const band = 60 + g.power * 0.3; // 带宽随威力略增
+      if (d >= g.radius || d > g.front || d < g.front - band) continue;
+      const t = Math.max(0, g.life / g.dur);
+      // 波内位置 0=前缘 1=后缘，前缘最强
+      const u = (g.front - d) / band;
+      const strength = (1 - 0.8 * u) * t;
+      wx += (dx / d) * g.power * strength;
+      wy += (dy / d) * g.power * strength;
     }
 
     // 随机气流：流函数 ψ 取旋度得风，正弦波叠加，全场光滑无截断
@@ -621,7 +621,9 @@ class FireSimulation {
 
       if (typeDefs[this.fuelType[i]].explosive) {
         cells[i] = CELL_BURNING;
-        heat[i] = 1 + ((this.rng() * 2) | 0);
+        // 引信与距离挂钩：连锁爆炸按冲击波传播顺序先后引爆，
+        // 各道波从爆心错帧扫出，形成交叉涟漪而非同帧齐爆
+        heat[i] = 1 + Math.round(dist * 0.5);
         return;
       }
       if (s === CELL_FUEL) {
